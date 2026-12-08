@@ -1,4 +1,5 @@
 #include "disc_image.hpp"
+#include <cstring>
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -96,6 +97,16 @@ const DiscImage::Track& DiscImage::track(uint32_t lba)const{
  for(const auto& t:tracks)if(lba>=t.gap_start&&lba<t.end)return t;
  throw std::runtime_error("CD sector not mapped");
 }
+void DiscImage::File::read_at(uint64_t offset,char* out,size_t size){
+ constexpr size_t window=32*2352; // 75 KiB
+ if(offset<cache_begin||offset+size>cache_begin+cache_size){
+  cache.resize(window);cache_size=0;stream.clear();stream.seekg(offset);
+  stream.read(cache.data(),window); // may stop early at end of file
+  cache_begin=offset;cache_size=size_t(stream.gcount());
+  if(cache_size<size){cache_size=0;throw std::runtime_error("CD track read failed");}
+ }
+ std::memcpy(out,cache.data()+(offset-cache_begin),size);
+}
 std::array<uint8_t,2352> DiscImage::raw(uint32_t lba){
  const auto& t=track(lba);std::array<uint8_t,2352> out{};
  const auto stamp=lba+150;out[12]=bcd(stamp/(60*75));out[13]=bcd((stamp/75)%60);out[14]=bcd(stamp%75);out[15]=t.mode==Mode::Mode1?1:2;
@@ -106,9 +117,8 @@ std::array<uint8_t,2352> DiscImage::raw(uint32_t lba){
   if(!stored||lba<t.start-stored){if(t.mode==Mode::Audio)out.fill(0);return out;}
   position=t.index0+lba-(t.start-stored);
  }else position=t.index1+lba-t.start;
- auto& f=files[t.file];f.stream.clear();f.stream.seekg(uint64_t(position)*t.stride);
  unsigned offset=0;if(t.stride==2336)offset=16;else if(t.stride==2048)offset=t.mode==Mode::Mode1?16:24;
- if(!f.stream.read(reinterpret_cast<char*>(out.data()+offset),t.stride))throw std::runtime_error("CD track read failed");
+ files[t.file].read_at(uint64_t(position)*t.stride,reinterpret_cast<char*>(out.data()+offset),t.stride);
  if(t.stride==2352&&t.mode!=Mode::Audio){
   bool valid=out[0]==0&&out[11]==0&&out[15]==(t.mode==Mode::Mode1?1:2);
   for(unsigned i=1;i<11;i++)valid=valid&&out[i]==255;

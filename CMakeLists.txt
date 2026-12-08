@@ -10,6 +10,17 @@ check_ipo_supported(RESULT AVOPS_IPO_SUPPORTED OUTPUT AVOPS_IPO_ERROR)
 if(AVOPS_IPO_SUPPORTED)
  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 endif()
+# Profile-guided optimization (GCC/MinGW): GENERATE, play a game, then USE in the same build dir.
+set(AVOPSEMU_PGO "OFF" CACHE STRING "OFF, GENERATE or USE")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+ if(AVOPSEMU_PGO STREQUAL "GENERATE")
+  add_compile_options(-fprofile-generate)
+  add_link_options(-fprofile-generate)
+ elseif(AVOPSEMU_PGO STREQUAL "USE")
+  add_compile_options(-fprofile-use -fprofile-partial-training -fprofile-correction -Wno-missing-profile)
+  add_link_options(-fprofile-use)
+ endif()
+endif()
 include(CTest)
 add_library(ps1_core
  src/audio_playback.cpp
@@ -345,3 +356,19 @@ endif()
 # Reproducible synthetic CPU/sprite/WSOLA workload; timings are not game FPS.
 add_executable(ps1_v51_benchmark tools/v51_benchmark.cpp)
 target_link_libraries(ps1_v51_benchmark PRIVATE ps1_core)
+
+# Qt Widgets frontend (V58). Enable with -DAVOPSEMU_QT=ON.
+option(AVOPSEMU_QT "Build the Qt Widgets frontend" OFF)
+if(WIN32 AND AVOPSEMU_QT)
+ find_package(Qt6 REQUIRED COMPONENTS Widgets)
+ add_executable(avopsemu_qt WIN32 qt/main.cpp src/audio_win32.cpp)
+ target_link_libraries(avopsemu_qt PRIVATE ps1_core avopsemu_frontend Qt6::Widgets winmm avrt)
+ if(MSVC)
+  target_compile_options(avopsemu_qt PRIVATE /utf-8)
+ endif()
+ # Qt defines "emit" as a macro, which breaks Mdec::emit() in the core.
+ target_compile_definitions(avopsemu_qt PRIVATE QT_NO_KEYWORDS)
+ set_target_properties(avopsemu_qt PROPERTIES OUTPUT_NAME AVOPSEMU_Qt)
+ set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT avopsemu_qt)
+ add_custom_command(TARGET avopsemu_qt POST_BUILD COMMAND Qt6::windeployqt $<TARGET_FILE:avopsemu_qt>)
+endif()

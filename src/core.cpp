@@ -17,6 +17,13 @@ static uint32_t load_le32(const uint8_t* data){
  uint32_t value;std::memcpy(&value,data,sizeof(value));return value;
 #endif
 }
+static void store_le32(uint8_t* data,uint32_t value){
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+ for(unsigned i=0;i<4;i++)data[i]=uint8_t(value>>(i*8));
+#else
+ std::memcpy(data,&value,sizeof(value));
+#endif
+}
 // Main RAM reads take 7 clocks including issue; Cpu::step already charges the issue clock.
 static unsigned main_ram_read_wait_cycles(uint32_t a) { return physical(a)<0x800000?6:0; }
 static bool timer_address(uint32_t a){a=physical(a);return a>=0x1f801100&&a<0x1f801130&&((a&15)==0||(a&15)==4||(a&15)==8);}
@@ -133,6 +140,9 @@ unsigned Bus::quiet_span(unsigned limit)const{
  return span;
 }
 void Bus::tick_timers_batch(unsigned count){
+ // Most instructions cost one clock: a batch is impossible, so skip devices_quiet()/quiet_span().
+ // tick_impl<false> is the same as tick_impl<true> while devices are quiet.
+ if(count==1){tick_impl<false>(nullptr);return;}
  while(count){
   if(!devices_quiet()){tick_impl<false>(nullptr);count--;continue;}
   while(count){
@@ -205,6 +215,8 @@ uint32_t Bus::read32(uint32_t a) const {
     const uint32_t p=physical(a);
      if(!(a&3)&&p<0x800000){const auto i=p&0x1fffff;return load_le32(ram.data()+i);}
      if(!(a&3)&&p>=0x1fc00000&&p<0x1fc80000){const auto i=p-0x1fc00000;return load_le32(bios.data()+i);}
+    // Scratchpad words (heavily used by games) must not fall through the MMIO decoders.
+    if(!(a&3)&&p>=0x1f800000&&p<0x1f800400)return load_le32(scratch.data()+(p-0x1f800000));
     if(!(a&3)&&p==0x1f801800){uint32_t value=0;const bool increment=memory_control[6]&0x2000;for(unsigned i=0;i<4;i++)value|=uint32_t(cd.read(increment?i:0))<<(i*8);return value;}
     if(timer_address(a))return read16(a);
     if(!(a&3)&&physical(a)>=0x1f801c00&&physical(a)<0x1f801e80)return uint32_t(read16(a))|(uint32_t(read16(a+2))<<16);
@@ -234,7 +246,8 @@ void Bus::write8(uint32_t a,uint8_t v) {
 }
 void Bus::write32(uint32_t a,uint32_t v) {
     const uint32_t p=physical(a);
-    if(!(a&3)&&p<0x800000){if(((p&0x1fffff)^watched_byte)<4)watch_ram_write(a,v,4);const auto i=p&0x1fffff;for(unsigned byte=0;byte<4;byte++)ram[i+byte]=uint8_t(v>>(byte*8));return;}
+    if(!(a&3)&&p<0x800000){if(((p&0x1fffff)^watched_byte)<4)watch_ram_write(a,v,4);const auto i=p&0x1fffff;store_le32(ram.data()+i,v);return;}
+    if(!(a&3)&&p>=0x1f800000&&p<0x1f800400){store_le32(scratch.data()+(p-0x1f800000),v);return;}
     if(!(a&3)&&p==0x1f801800){const bool increment=memory_control[6]&0x2000;for(unsigned i=0;i<4;i++)cd.write(increment?i:0,uint8_t(v>>(i*8)));return;}
     if(timer_address(a)){write16(a,uint16_t(v));return;}
     if(!(a&3)&&physical(a)>=0x1f801c00&&physical(a)<0x1f801e80){write16(a,uint16_t(v));write16(a+2,uint16_t(v>>16));return;}
@@ -394,7 +407,17 @@ void Cpu::step() {
         else if(debug_options.break_on_cpu_exception)request_debug_break(CpuDebugBreakReason::CpuException,code);
     };
     cop0[13]=(cop0[13]&~0x400u)|((bus.irq_status&bus.irq_mask)?0x400u:0);
-    if((cop0[12]&1)&&(cop0[12]&cop0[13]&0xff00)){
+    bool take_irq=(cop0[12]&1)&&(cop0[12]&cop0[13]&0xff00);
+    // PS1 quirk: a GTE command at the interrupted PC still executes on hardware, and the BIOS
+    // handler skips it on return. Run it first and take the interrupt on a later step.
+    if(take_irq&&!(ip&3)&&(cop0[12]&(1u<<30))){
+        const uint32_t p=physical(ip);
+        uint32_t next=0;
+        if(p<0x800000)next=load_le32(bus.ram.data()+(p&0x1fffff));
+        else if(p>=0x1fc00000&&p<0x1fc80000)next=load_le32(bus.bios.data()+(p-0x1fc00000));
+        if((next&0xfe000000u)==0x4a000000u)take_irq=false;
+    }
+    if(take_irq){
         if(pending_reg)r[pending_reg]=pending_value;
         const bool irq0=(bus.irq_status&bus.irq_mask&1)!=0;
         pending_reg=0;exception(0);tick_devices();interrupts++;if(irq0)irq0_exceptions++;return;
@@ -418,7 +441,6 @@ void Cpu::step() {
     }
     // Fetch RAM/BIOS directly after the architectural alignment/IRQ checks.
     // Other address regions retain the bus decoder and its explicit faults.
-    auto word=[](const uint8_t* data){return uint32_t(data[0])|(uint32_t(data[1])<<8)|(uint32_t(data[2])<<16)|(uint32_t(data[3])<<24);};
     const auto fetch_start=profile_sample?CpuProfileClock::now():CpuProfileClock::time_point{};
     const uint32_t ins=vector<0x800000?load_le32(bus.ram.data()+(vector&0x1fffff)):
         vector>=0x1fc00000&&vector<0x1fc80000?load_le32(bus.bios.data()+vector-0x1fc00000):bus.read32(ip);
@@ -499,6 +521,8 @@ void Cpu::step() {
     };
     auto store=[&](unsigned width){
         const auto p=physical(address);
+        // RAM and scratchpad never match the MMIO special cases below.
+        if(p<0x800000||(p>=0x1f800000&&p<0x1f800400)){if(width==1)bus_write8(address,uint8_t(b));else bus_write16(address,uint16_t(b));return;}
         if(dma_subword_write(address,b,width))return;
         if(width==1&&p>=0x1f801c00&&p<0x1f801e80){if(!(p&1))spu_register_write(p-0x1f801c00,uint16_t(b));return;}
         if(p==0x1f801820||p==0x1f801824){bus_write32(address,b);return;}
@@ -538,7 +562,9 @@ void Cpu::step() {
         default:exception(10);break;
         }break;
     case 1:
-        if(t==0||t==1||t==16||t==17){if(t&16)put(31,ip+8);branch((t&1)?signed32(a)>=0:signed32(a)<0);}else exception(10);break;
+        // PS1 decodes every rt value: bit 0 selects BGEZ/BLTZ; only rt=0x10/0x11 link.
+        if((t&0x1e)==0x10)put(31,ip+8);
+        branch((t&1)?signed32(a)>=0:signed32(a)<0);break;
     case 2:case 3:if(op==3)put(31,ip+8);delay_slot=true;branch_taken=true;next_pc=((ip+4)&0xf0000000)|((ins&0x3ffffff)<<2);break;
     case 4:branch(a==b);break;case 5:branch(a!=b);break;
     case 6:branch(signed32(a)<=0);break;case 7:branch(signed32(a)>0);break;

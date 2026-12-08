@@ -42,22 +42,33 @@ void Gpu::video_advance_quiet(unsigned ticks){
  video_fraction+=11*ticks;video_dot+=video_fraction/7;video_fraction%=7;
  timer_dots=0;timer_hblank_rise=false;
 }
+// Timing per psx-spx "GPU Timings": video clock = CPU clock * 11/7; 3413 (NTSC) / 3406 (PAL)
+// video clocks per line, 263 / 314 lines; dotclock = video clock / 10, 8, 7, 5 or 4.
 bool Gpu::tick_video(unsigned timer_sources){
- const bool was_hblank=video_hblank,was_vblank=video_vblank;
  timer_dots=0;timer_hblank_rise=false;
-	video_fraction+=11;const unsigned elapsed=video_fraction/7;video_dot+=elapsed;video_fraction%=7;
+ // 11/7 = 1 + 4/7. video_fraction is always 0..6, so one compare replaces divide/modulo.
+ unsigned elapsed=1,fraction=video_fraction+4;
+ if(fraction>=7){fraction-=7;elapsed=2;}
+ video_fraction=fraction;video_dot+=elapsed;
+ const bool pal=display[3]&8;
+ const unsigned clocks=pal?3406u:3413u;
+ // Hot path: no timer needs video signals and the scanline does not end, so nothing else can change.
+ if(!timer_sources&&video_dot<clocks)return false;
+ const bool was_hblank=video_hblank,was_vblank=video_vblank;
  if(timer_sources&1){
-  constexpr unsigned dividers[]={10,8,5,4};const unsigned divider=(display[3]&64)?7:dividers[display[3]&3];
-  pixel_fraction+=elapsed;timer_dots=pixel_fraction/divider;pixel_fraction%=divider;
+  static constexpr unsigned dividers[]={10,8,5,4};
+  const unsigned divider=(display[3]&64)?7:dividers[display[3]&3];
+  pixel_fraction+=elapsed;
+  // At most a few iterations, even right after a resolution change.
+  while(pixel_fraction>=divider){pixel_fraction-=divider;timer_dots++;}
  }
- const unsigned clocks=(display[3]&8)?3406:3413;
  if(video_dot>=clocks){
   video_dot-=clocks;pixel_fraction=0;
-  if(++video_line>=((display[3]&8)?314u:263u)){video_line=0;video_frames++;video_field=!video_field;}
+  if(++video_line>=(pal?314u:263u)){video_line=0;video_frames++;video_field=!video_field;}
   update_video_status();
  }
  if(timer_sources&2){
-   video_hblank=hblank_end<=hblank_start||video_dot<hblank_start||video_dot>=hblank_end;
+  video_hblank=hblank_end<=hblank_start||video_dot<hblank_start||video_dot>=hblank_end;
   timer_hblank_rise=!was_hblank&&video_hblank;
  }
  const bool entered_blank=!was_vblank&&video_vblank;

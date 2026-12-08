@@ -40,6 +40,24 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "vs2026-qt",
+      "displayName": "Visual Studio 2026 + Qt 6",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/vs2026-qt",
+      "cacheVariables": {
+        "AVOPSEMU_QT": "ON",
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "vs2026-qt",
+      "configurePreset": "vs2026-qt",
+      "configuration": "Release"
     }
   ]
 }
