@@ -23,6 +23,25 @@ void Gpu::update_hblank_range(){
   hblank_end=3168;
  }
 }
+unsigned Gpu::video_quiet_ticks(unsigned timer_sources)const{
+ if(timer_sources&1)return 0;
+ const unsigned clocks=(display[3]&8)?3406:3413;
+ if(video_dot>=clocks)return 0;
+ unsigned limit=clocks;
+ if(timer_sources&2){
+  const bool blank=hblank_end<=hblank_start||video_dot<hblank_start||video_dot>=hblank_end;
+  if(blank!=video_hblank)return 0;
+  limit=std::min(clocks,video_dot<hblank_start?hblank_start:(video_dot<hblank_end?hblank_end:clocks));
+  if(limit<=video_dot)return 0;
+ }
+ const unsigned room=7*(limit-video_dot);
+ if(room<=video_fraction)return 0;
+ return (room-video_fraction-1)/11;
+}
+void Gpu::video_advance_quiet(unsigned ticks){
+ video_fraction+=11*ticks;video_dot+=video_fraction/7;video_fraction%=7;
+ timer_dots=0;timer_hblank_rise=false;
+}
 bool Gpu::tick_video(unsigned timer_sources){
  const bool was_hblank=video_hblank,was_vblank=video_vblank;
  timer_dots=0;timer_hblank_rise=false;

@@ -28,7 +28,7 @@ namespace {
 namespace win_diag=ps1::win_diag;
 std::unique_ptr<ps1::Bus> bus;
 std::unique_ptr<ps1::Cpu> cpu;
-std::mutex machine_mutex;
+ps1::MachineMutex machine_mutex;
 std::unique_ptr<ps1::Runner> runner;
 ps1::AudioOutput audio_output;
 std::vector<uint32_t> presentation_pixels;
@@ -83,7 +83,7 @@ void configure_cpu_debug(ps1::Cpu& target,const avopsui::Preferences& value){
  std::string error;if(!target.configure_debug(cpu_debug_options(value),error))throw std::runtime_error("Invalid CPU debugger settings: "+error);
 }
 void apply_cpu_debug_preferences(){
- if(!cpu)return;std::lock_guard<std::mutex> lock(machine_mutex);configure_cpu_debug(*cpu,preferences);
+ if(!cpu)return;std::lock_guard<ps1::MachineMutex> lock(machine_mutex);configure_cpu_debug(*cpu,preferences);
 }
 void save_keyboard(HWND w,bool=false){
  preferences.wasd_profile=wasd_profile;preferences.neutral_opposites=keyboard.neutral_opposites;preferences.keyboard_keys=keyboard.keys;persist_preferences(w);
@@ -218,7 +218,7 @@ bool read_process_cpu_nanoseconds(uint64_t& nanoseconds){
  nanoseconds=(kernel_time.QuadPart+user_time.QuadPart)*100;process_cpu_last_error=0;return true;
 }
 void start_perf(){
- std::lock_guard<std::mutex> lock(machine_mutex);
+ std::lock_guard<ps1::MachineMutex> lock(machine_mutex);
  perf_time=GetTickCount64();perf_frames=bus->gpu.video_frames;perf_instructions=cpu->instructions;video_hz=core_mips=0;
  bus->gpu.raster_time_ns=0;
  display_frame_metrics.reset();display_frame_summary={};ui_mutex_wait_ns=paint_work_ns=0;
@@ -229,7 +229,7 @@ void start_perf(){
 void sample_perf(){
  const auto now=GetTickCount64();if(now-perf_time<1000)return;
  const auto wait_start=PerfClock::now();
- std::lock_guard<std::mutex> lock(machine_mutex);
+ std::lock_guard<ps1::MachineMutex> lock(machine_mutex);
  ui_mutex_wait_ns+=duration_ns(PerfClock::now()-wait_start);
  const double seconds=double(now-perf_time)/1000;
  if(bus->gpu.video_frames>=perf_frames&&cpu->instructions>=perf_instructions){video_hz=double(bus->gpu.video_frames-perf_frames)/seconds;core_mips=double(cpu->instructions-perf_instructions)/seconds/1000000;}
@@ -280,7 +280,7 @@ void refresh(){
  // Hidden diagnostics must not format every register or send Win32 messages under the core mutex.
  if(!debug_visible){InvalidateRect(GetParent(screen),nullptr,FALSE);if(screen&&!running)InvalidateRect(screen,nullptr,FALSE);return;}
  const auto wait_start=PerfClock::now();
- std::unique_lock<std::mutex> lock(machine_mutex);
+ std::unique_lock<ps1::MachineMutex> lock(machine_mutex);
  ui_mutex_wait_ns+=duration_ns(PerfClock::now()-wait_start);
  std::wostringstream s;
  s<<L"AVOPSEMU PS1 v51 | PS1 DEBUGGER\r\n"<<status<<L"\r\n\r\n";
@@ -333,7 +333,7 @@ void stop(HWND w,bool finalize_session=false){
 void start_run(HWND w){
  show_welcome=false;
  start_perf();update_pad(w);
- {std::lock_guard<std::mutex> lock(machine_mutex);bus->spu.audio.clear();bus->sio[0].connected=true;bus->sio[0].host_input=&host_pad;}
+ {std::lock_guard<ps1::MachineMutex> lock(machine_mutex);bus->spu.audio.clear();bus->sio[0].connected=true;bus->sio[0].host_input=&host_pad;}
  audio_output.set_muted(muted);
  const bool audio_ok=audio_output.open(bus->spu,machine_mutex);
  try{runner=std::make_unique<ps1::Runner>(*cpu,machine_mutex);runner->start(limit_speed);}
@@ -463,7 +463,7 @@ void export_cpu_data(HWND w,bool trace){
  OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=w;dialog.lpstrFile=path;dialog.nMaxFile=static_cast<DWORD>(sizeof(path)/sizeof(path[0]));dialog.lpstrFilter=filter;dialog.lpstrDefExt=L"txt";dialog.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
  if(!GetSaveFileNameW(&dialog)){const DWORD code=CommDlgExtendedError();if(code){const auto message="CPU export dialog failed, CommDlgExtendedError="+std::to_string(code);win_diag::write_event("CPU export",message.c_str(),true);MessageBoxW(w,L"The CPU export dialog failed. See session.log for details.",L"AVOPSEMU CPU export",MB_OK|MB_ICONERROR);}return;}
  std::string content;
- {std::lock_guard<std::mutex> lock(machine_mutex);if(!cpu)throw std::runtime_error("CPU is unavailable for export");content=trace?cpu->instruction_trace_export_text():cpu->diagnostic_log_text();}
+ {std::lock_guard<ps1::MachineMutex> lock(machine_mutex);if(!cpu)throw std::runtime_error("CPU is unavailable for export");content=trace?cpu->instruction_trace_export_text():cpu->diagnostic_log_text();}
  const auto result=ps1::write_verified_file(std::filesystem::path(path),content.data(),content.size());
  if(!result.success){const std::string details="CPU export failed: "+result.error+" (error "+std::to_string(result.error_code)+")";win_diag::write_event("CPU export",details.c_str(),true);const std::wstring message(details.begin(),details.end());MessageBoxW(w,message.c_str(),L"AVOPSEMU CPU export failed",MB_OK|MB_ICONERROR);return;}
  const std::wstring message=L"CPU data exported and read-back verified ("+std::to_wstring(result.bytes_verified)+L" bytes).";MessageBoxW(w,message.c_str(),L"AVOPSEMU CPU export",MB_OK|MB_ICONINFORMATION);
@@ -576,7 +576,7 @@ LRESULT CALLBACK proc_impl(HWND w,UINT m,WPARAM wp,LPARAM lp){
        avopsui::SettingsActions actions;actions.changed=[w]{apply_preferences(w);};actions.choose_bios=[w]{loadBios(w);};
        actions.export_cpu_trace=[w]{export_cpu_data(w,true);};actions.export_cpu_diagnostics=[w]{export_cpu_data(w,false);};
        actions.snapshot=[&]{
-        avopsui::SettingsSnapshot snapshot;std::lock_guard<std::mutex> lock(machine_mutex);
+        avopsui::SettingsSnapshot snapshot;std::lock_guard<ps1::MachineMutex> lock(machine_mutex);
         snapshot.bios_path=preferences.bios_path;snapshot.bios_name=bios_name;snapshot.disc_name=disc_name;snapshot.bios_loaded=has_bios;snapshot.disc_mounted=bus&&bus->cd.sectors!=0;snapshot.region=bus?bus->cd.effective_region():4;
         snapshot.cpu_mips=core_mips;snapshot.cpu_mips_valid=running&&core_mips>0;
         if(cpu){snapshot.cpu_instructions=cpu->instructions;snapshot.cpu_profile_samples=cpu->profile_counters.sampled_steps;snapshot.cpu_profile_fetch_ns=cpu->profile_counters.fetch_ns;snapshot.cpu_profile_trace_ns=cpu->profile_counters.trace_ns;snapshot.cpu_profile_decode_ns=cpu->profile_counters.decode_ns;snapshot.cpu_profile_execute_ns=cpu->profile_counters.execute_ns;snapshot.cpu_trace_records=cpu->instruction_trace_records();snapshot.cpu_trace_capacity=cpu->instruction_trace_buffer.size();snapshot.cpu_diagnostic_events=cpu->diagnostic_event_records();}
@@ -653,7 +653,7 @@ LRESULT CALLBACK proc_impl(HWND w,UINT m,WPARAM wp,LPARAM lp){
   if(audio_output.error()!=MMSYSERR_NOERROR&&audio_output.ready()==false){audio_output.close();status=L"Loi phat am thanh Windows; CPU van chay.";}
   bool changed=false;
   const auto wait_start=PerfClock::now();
-  {std::lock_guard<std::mutex> lock(machine_mutex);changed=(bus->gpu.words!=painted_words&&bus->gpu.video_frames!=painted_video)||bus->gpu.display_revision!=painted_display;}
+  {std::lock_guard<ps1::MachineMutex> lock(machine_mutex);changed=(bus->gpu.words!=painted_words&&bus->gpu.video_frames!=painted_video)||bus->gpu.display_revision!=painted_display;}
   ui_mutex_wait_ns+=duration_ns(PerfClock::now()-wait_start);
   if(changed&&!IsIconic(w))InvalidateRect(screen,nullptr,FALSE);
   if(GetTickCount64()-last_refresh>=250){refresh();last_refresh=GetTickCount64();}
@@ -690,7 +690,7 @@ LRESULT CALLBACK vramProc_impl(HWND w,UINT m,WPARAM wp,LPARAM lp){
    EndPaint(w,&paint);return 0;
   }
    const auto wait_start=PerfClock::now();
-   std::unique_lock<std::mutex> lock(machine_mutex);
+   std::unique_lock<ps1::MachineMutex> lock(machine_mutex);
    ui_mutex_wait_ns+=duration_ns(PerfClock::now()-wait_start);
   const auto view=ps1::display_view(bus->gpu);
    const uint32_t display_mode=bus->gpu.display[3];

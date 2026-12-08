@@ -27,11 +27,13 @@ void Bus::sample_irq_lines(){
  for(unsigned i=0;i<2;i++)if(sio[i].irq)lines|=uint16_t(1u<<(7+i));
  irq_status|=uint16_t(lines&~previous_irq_lines);previous_irq_lines=lines;
 }
-void Bus::tick_timers(CpuProfileCounters* profile){
+template<bool Quiet> bool Bus::tick_impl(CpuProfileCounters* profile){
 #ifndef AVOPSEMU_ENABLE_CPU_PROFILE
  (void)profile;
 #endif
+ bool spu_rendered=false;
  cd.clocks++;
+ if constexpr(!Quiet){
  {
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
   CpuProfileSubsystemTimer timer(profile,profile?&profile->sio_tick_ns:nullptr);
@@ -47,6 +49,7 @@ void Bus::tick_timers(CpuProfileCounters* profile){
    if(dma[3].chop_wait)dma[3].chop_wait--;
    if(dma[4].chop_wait)dma[4].chop_wait--;
   }
+ }
  }
  const unsigned sources=((timers[0].mode&0x100)?1:0)|(((timers[0].mode&1)||(timers[1].mode&0x100))?2:0);
  bool vblank=false;
@@ -64,6 +67,7 @@ void Bus::tick_timers(CpuProfileCounters* profile){
 #endif
   sample_irq_lines();
  }
+ if constexpr(!Quiet){
  const bool cd_active=bool(cd.audio_start_delay)|bool(cd.irq_delay)|bool(cd.response_delay)|cd.busy|cd.reading|!cd.events.empty()|!cd.pending.empty();
  if(cd_active){
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
@@ -82,11 +86,12 @@ void Bus::tick_timers(CpuProfileCounters* profile){
   if((dma[2].control&0x1000100u)==0x1000100u){run_dma(2);resample=true;}
   if((dma[4].control&0x1000100u)==0x1000100u){run_dma(4);resample=true;}
  }
+ }
  if(++spu.sample_clock==768){
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
   CpuProfileSubsystemTimer timer(profile,profile?&profile->spu_tick_ns:nullptr);
 #endif
-  spu.sample_clock=0;const auto pcm=cd.audio_sample();spu.render_sample(pcm[0],pcm[1]);resample=true;
+  spu.sample_clock=0;const auto pcm=cd.audio_sample();spu.render_sample(pcm[0],pcm[1]);resample=true;spu_rendered=true;
  }
  if(resample){
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
@@ -101,6 +106,46 @@ void Bus::tick_timers(CpuProfileCounters* profile){
   if(timers[0].tick(0,gpu.timer_dots,gpu.video_hblank,gpu.timer_hblank_rise))irq_status|=1u<<4;
   if(timers[1].tick(1,gpu.timer_hblank_rise?1:0,gpu.video_vblank,vblank))irq_status|=1u<<5;
   if(timers[2].tick(2))irq_status|=1u<<6;
+ }
+ return spu_rendered;
+}
+void Bus::tick_timers(CpuProfileCounters* profile){tick_impl<false>(profile);}
+bool Bus::devices_quiet()const{
+ if(dma[2].chop_wait|dma[3].chop_wait|dma[4].chop_wait)return false;
+ for(const auto& port:sio)if(port.tx_busy|bool(port.ack_delay)|bool(port.ack_width)|bool(port.irq_reassert))return false;
+ if(bool(cd.audio_start_delay)|bool(cd.irq_delay)|bool(cd.response_delay)|cd.busy|cd.reading|!cd.events.empty()|!cd.pending.empty())return false;
+ return !(bool(dma[3].control&(1u<<24))|bool(dma[0].control&(1u<<24))|bool(dma[1].control&(1u<<24))|((dma[2].control&0x1000100u)==0x1000100u)|((dma[4].control&0x1000100u)==0x1000100u));
+}
+// Back-to-back device ticks with no CPU activity between them (instruction issue + load wait states).
+// SIO, DMA, chopping and CD can only become active through MMIO writes or their own tick, so a
+// quiet state remains quiet until the SPU sample branch (which touches the CD audio path) runs.
+// Longest run (<= limit) of ticks that only advance counters: no scanline wrap, HBlank edge, SPU sample,
+// timer flag/IRQ/reset, and no dot-clock timer input. Valid only while devices_quiet() holds.
+unsigned Bus::quiet_span(unsigned limit)const{
+ if(spu.sample_clock>=767)return 0;
+ unsigned span=std::min(limit,767u-spu.sample_clock);
+ const unsigned sources=((timers[0].mode&0x100)?1:0)|(((timers[0].mode&1)||(timers[1].mode&0x100))?2:0);
+ span=std::min(span,gpu.video_quiet_ticks(sources));
+ if(span<2)return 0;
+ span=std::min(span,timers[0].quiet_ticks(0,0,gpu.video_hblank));
+ span=std::min(span,timers[1].quiet_ticks(1,0,gpu.video_vblank));
+ span=std::min(span,timers[2].quiet_ticks(2,0,false));
+ return span;
+}
+void Bus::tick_timers_batch(unsigned count){
+ while(count){
+  if(!devices_quiet()){tick_impl<false>(nullptr);count--;continue;}
+  while(count){
+   const unsigned span=quiet_span(count);
+   if(span>=2){
+    cd.clocks+=span;gpu.video_advance_quiet(span);
+    timers[0].advance_quiet(0,0,gpu.video_hblank,span);
+    timers[1].advance_quiet(1,0,gpu.video_vblank,span);
+    timers[2].advance_quiet(2,0,false,span);
+    spu.sample_clock+=span;sample_irq_lines();count-=span;continue;
+   }
+   count--;if(tick_impl<true>(nullptr))break;
+  }
  }
 }
 
@@ -559,7 +604,7 @@ void Cpu::step() {
     }
     }
     if(profile_sample){profile_counters.phase_timer_pairs++;const auto elapsed=cpu_profile_elapsed_ns(execute_start,profile_counters.clock_pair_overhead_ns);profile_counters.execute_ns+=elapsed;profile_counters.sampled_execute_ns[op]+=elapsed;}
-    r[0]=0;tick_devices();for(unsigned cycle=0;cycle<extra_cycles;cycle++)tick_devices();
+    r[0]=0;if(profile_sample){tick_devices();for(unsigned cycle=0;cycle<extra_cycles;cycle++)tick_devices();}else bus.tick_timers_batch(1+extra_cycles);
 }
 std::string Cpu::failure_summary()const{
  std::ostringstream out;out<<"BIOS SystemError A0(40)";

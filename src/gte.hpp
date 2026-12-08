@@ -14,6 +14,7 @@ struct Gte {
  bool execute(uint32_t opcode);
 private:
  int64_t wrap44(unsigned index,int64_t value);
+ int64_t wrap44_slow(unsigned index,int64_t value);
  int64_t mac(unsigned index,int64_t value,unsigned shift);
  int ir(unsigned index,int64_t value,bool positive);
  int saturated(int64_t value,int low,int high,unsigned flag);

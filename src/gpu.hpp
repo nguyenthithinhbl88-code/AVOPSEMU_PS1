@@ -44,6 +44,10 @@ struct Gpu {
  bool video_hblank=true,timer_hblank_rise=false;
  uint64_t display_revision=0;
  bool tick_video(unsigned timer_sources=0);
+ // Number of consecutive tick_video(timer_sources) calls that only advance the fractional video clock
+ // (no scanline wrap, no HBlank edge, no dot-clock timer input). 0 means: use tick_video.
+ unsigned video_quiet_ticks(unsigned timer_sources)const;
+ void video_advance_quiet(unsigned ticks);
  int left=0,top=0,right=0,bottom=0,offset_x=0,offset_y=0;
  bool force_mask=false,check_mask=false;
  void triangle(uint32_t color,uint32_t a,uint32_t b,uint32_t c);

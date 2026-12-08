@@ -8,6 +8,7 @@
 #include <thread>
 #include "spu.hpp"
 #include "audio_playback.hpp"
+#include "machine_mutex.hpp"
 namespace ps1 {
 class AudioOutput {
  static constexpr unsigned Frames=512,Blocks=8;
@@ -22,10 +23,10 @@ class AudioOutput {
  std::atomic<uint64_t> starvations{0},host_drops{0};
    std::atomic<uint64_t> work_ns{0},machine_lock_wait_ns{0};
  std::atomic<unsigned> buffered{0};
- void run(Spu& spu,std::mutex& machine);
+ void run(Spu& spu,MachineMutex& machine);
 public:
  ~AudioOutput(){close();}
- bool open(Spu& spu,std::mutex& machine);
+ bool open(Spu& spu,MachineMutex& machine);
  void close();
  void set_muted(bool value){muted=value;}
  bool muted_state()const{return muted.load();}

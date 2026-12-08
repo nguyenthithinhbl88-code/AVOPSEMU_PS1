@@ -35,7 +35,7 @@ struct NativeSession {
     ps1::HostPad host_pad;
     std::unique_ptr<ps1::Bus> bus;
     std::unique_ptr<ps1::Cpu> cpu;
-    std::mutex machine_mutex;
+    ps1::MachineMutex machine_mutex;
     std::unique_ptr<ps1::Runner> runner;
     ps1::AudioOutput audio_output;
     std::mutex lifecycle_mutex;
@@ -580,7 +580,7 @@ avps_session_get_state(AvpsSessionHandle handle,
         const uint32_t flags = session_flags(*lease.session);
         uint64_t instructions = 0;
         {
-            std::lock_guard<std::mutex> machine_lock(lease.session->machine_mutex);
+            std::lock_guard<ps1::MachineMutex> machine_lock(lease.session->machine_mutex);
             instructions = lease.session->cpu->instructions;
         }
 
@@ -640,7 +640,7 @@ avps_session_load_bios(AvpsSessionHandle handle,
         }
 
         try {
-            std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+            std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
             ps1::boot_bios(*session.bus, *session.cpu, image);
             session.rebind_host_pad();
         } catch (const std::bad_alloc&) {
@@ -712,7 +712,7 @@ avps_session_mount_disc(AvpsSessionHandle handle,
         }
 
         try {
-            std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+            std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
             session.bus->cd.mount(path);
         } catch (const std::bad_alloc&) {
             return fail_session(session, error, AVPS_STATUS_OUT_OF_MEMORY,
@@ -754,7 +754,7 @@ avps_session_eject_disc(AvpsSessionHandle handle, AvpsErrorBuffer* error) {
         }
         session.run_state = AVPS_STATE_STOPPED;
         {
-            std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+            std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
             session.bus->cd.eject();
         }
         session.disc_mounted = false;
@@ -805,7 +805,7 @@ avps_session_boot_disc(AvpsSessionHandle handle,
         }
 
         try {
-            std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+            std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
             ps1::boot_disc(*session.bus, *session.cpu, direct);
             session.rebind_host_pad();
             session.reset_entry = session.cpu->pc;
@@ -853,7 +853,7 @@ avps_session_start(AvpsSessionHandle handle, AvpsErrorBuffer* error) {
         }
 
         {
-            std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+            std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
             session.bus->spu.audio.clear();
             session.rebind_host_pad();
         }
@@ -1003,7 +1003,7 @@ avps_session_reset_cpu_keep_ram(AvpsSessionHandle handle,
                                 "Could not stop workers before CPU reset");
         }
         {
-            std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+            std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
             session.cpu->reset(session.reset_entry);
             if (session.restore_reset_registers) {
                 session.cpu->r = session.reset_registers;
@@ -1038,7 +1038,7 @@ avps_session_reinitialize(AvpsSessionHandle handle, AvpsErrorBuffer* error) {
         }
 
         try {
-            std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+            std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
             const auto bios_image = session.bus->bios;
             ps1::boot_bios(*session.bus, *session.cpu, bios_image);
             session.rebind_host_pad();
@@ -1093,7 +1093,7 @@ avps_session_get_cpu_snapshot(AvpsSessionHandle handle,
 
         auto& session = *lease.session;
         std::lock_guard<std::mutex> lifecycle_lock(session.lifecycle_mutex);
-        std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+        std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
         const auto& cpu = *session.cpu;
         out_snapshot->abi_version = AVOPSEMU_CAPI_ABI_VERSION;
         out_snapshot->pc = cpu.pc;
@@ -1154,7 +1154,7 @@ avps_session_copy_vram_rgb555(AvpsSessionHandle handle,
 
         auto& session = *lease.session;
         std::lock_guard<std::mutex> lifecycle_lock(session.lifecycle_mutex);
-        std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+        std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
         const auto& gpu = session.bus->gpu;
         constexpr uint32_t width = 1024;
         constexpr uint32_t height = 512;
@@ -1223,7 +1223,7 @@ avps_session_copy_display_rgba8(AvpsSessionHandle handle,
 
         auto& session = *lease.session;
         std::lock_guard<std::mutex> lifecycle_lock(session.lifecycle_mutex);
-        std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+        std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
         const auto& gpu = session.bus->gpu;
         const ps1::DisplayView view = ps1::display_view(gpu);
         const uint32_t stride_bytes = view.width * 4;
@@ -1389,7 +1389,7 @@ avps_session_get_audio_status(AvpsSessionHandle handle,
         const double ratio = session.audio_output.ratio();
         uint64_t core_dropped = 0;
         {
-            std::lock_guard<std::mutex> machine_lock(session.machine_mutex);
+            std::lock_guard<ps1::MachineMutex> machine_lock(session.machine_mutex);
             core_dropped = session.bus->spu.dropped_frames;
         }
         const uint64_t host_dropped = session.audio_output.dropped();

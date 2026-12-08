@@ -1,9 +1,40 @@
 #include "gte.hpp"
 #include <algorithm>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+#if defined(__GNUC__)||defined(__clang__)
+#define GTE_UNLIKELY(x) __builtin_expect(!!(x),0)
+#else
+#define GTE_UNLIKELY(x) (x)
+#endif
 namespace ps1 {
 namespace {
 int sx16(uint32_t v){return int16_t(v);}
-int64_t sx32(uint32_t v){return v<0x80000000u?int64_t(v):int64_t(v)-0x100000000ll;}
+int64_t sx32(uint32_t v){return int64_t(int32_t(v));}
+// Leading zero count for a non-zero 32-bit value.
+inline unsigned clz32(uint32_t v){
+#if defined(__GNUC__)||defined(__clang__)
+ return unsigned(__builtin_clz(v));
+#elif defined(_MSC_VER)
+ unsigned long index;_BitScanReverse(&index,v);return 31u-unsigned(index);
+#else
+ unsigned n=0;while(!(v&0x80000000u)){n++;v<<=1;}return n;
+#endif
+}
+// Unsigned Newton-Raphson reciprocal seed table (index 0..256), built once at compile time.
+// Same formula the previous per-call code used: max(0,((0x40000/(i+0x100)+1)/2)-0x101).
+struct UnrTable{
+ uint16_t value[257];
+ constexpr UnrTable():value{}{
+  for(unsigned i=0;i<257;i++){const int t=int((0x40000/(i+0x100)+1)/2)-0x101;value[i]=uint16_t(t<0?0:t);}
+ }
+};
+constexpr UnrTable unr_table{};
+// Opcodes this GTE implements (bit n set = command n is valid).
+constexpr uint64_t valid_commands=
+ (1ull<<1)|(1ull<<6)|(1ull<<12)|(1ull<<16)|(1ull<<17)|(1ull<<18)|(1ull<<19)|(1ull<<20)|(1ull<<22)|(1ull<<27)|(1ull<<28)|
+ (1ull<<30)|(1ull<<32)|(1ull<<40)|(1ull<<41)|(1ull<<42)|(1ull<<45)|(1ull<<46)|(1ull<<48)|(1ull<<61)|(1ull<<62)|(1ull<<63);
 }
 uint32_t Gte::read_data(unsigned n)const{
  n&=31;
@@ -18,7 +49,13 @@ void Gte::write_data(unsigned n,uint32_t value){
  if(n==31||n==29)return;
  if(n==15){data[12]=data[13];data[13]=data[14];data[14]=value;return;}
  if(n==28){for(unsigned i=0;i<3;i++)data[9+i]=((value>>(i*5))&31)*128;return;}
- if(n==30){data[30]=value;uint32_t bits=(value&0x80000000)?~value:value;unsigned count=0;for(unsigned i=0;i<32&&!(bits&0x80000000);i++){count++;bits<<=1;}data[31]=count;return;}
+ if(n==30){
+  data[30]=value;
+  // LZCR: count of leading bits equal to the sign bit (32 when all bits match).
+  const uint32_t bits=(value&0x80000000)?~value:value;
+  data[31]=bits?clz32(bits):32u;
+  return;
+ }
  if(n==1||n==3||n==5||(n>=8&&n<=11))value=uint32_t(sx16(value));
  if(n==7||(n>=16&&n<=19))value&=0xffff;
  data[n]=value;
@@ -31,12 +68,22 @@ void Gte::write_control(unsigned n,uint32_t value){
  control[n]=value;
 }
 void Gte::finish_flags(){control[31]=(control[31]&0x7fffffff)|((control[31]&0x7f87e000)?0x80000000u:0);}
-int Gte::saturated(int64_t v,int low,int high,unsigned flag){if(v<low||v>high)control[31]|=1u<<flag;return int(std::clamp(v,int64_t(low),int64_t(high)));}
-int64_t Gte::wrap44(unsigned n,int64_t v){
+int Gte::saturated(int64_t v,int low,int high,unsigned flag){
+ if(GTE_UNLIKELY(v<low)){control[31]|=1u<<flag;return low;}
+ if(GTE_UNLIKELY(v>high)){control[31]|=1u<<flag;return high;}
+ return int(v);
+}
+// Slow path: value left the signed 44-bit range, so set the FLAG bit and wrap.
+int64_t Gte::wrap44_slow(unsigned n,int64_t v){
  if(v>0x7ffffffffffll)control[31]|=1u<<(31-n);
  if(v< -0x80000000000ll)control[31]|=1u<<(28-n);
  const auto bits=uint64_t(v)&0xfffffffffffULL;
  return (bits&0x80000000000ULL)?int64_t(bits)-0x100000000000ll:int64_t(bits);
+}
+// Fast path: in-range values (the overwhelmingly common case) need no flag and no wrap.
+inline int64_t Gte::wrap44(unsigned n,int64_t v){
+ if(GTE_UNLIKELY(uint64_t(v)+0x80000000000ULL>=0x100000000000ULL))return wrap44_slow(n,v);
+ return v;
 }
 int64_t Gte::mac(unsigned n,int64_t v,unsigned shift){v=wrap44(n,v)>>shift;data[24+n]=uint32_t(v);return v;}
 int Gte::ir(unsigned n,int64_t v,bool positive){int value=saturated(v,positive?0:-32768,32767,25-n);data[8+n]=uint32_t(value);return value;}
@@ -46,13 +93,25 @@ std::array<int,3> Gte::vector(unsigned n)const{
  return {sx16(data[n*2]),sx16(data[n*2]>>16),sx16(data[n*2+1])};
 }
 std::array<int64_t,3> Gte::multiply(unsigned matrix,const std::array<int,3>& v,unsigned translation){
- std::array<int,9> m{};
- if(matrix<3){for(unsigned i=0;i<9;i++)m[i]=sx16(control[matrix*8+i/2]>>((i&1)*16));}
- else m={-int(data[6]&255)*16,int(data[6]&255)*16,sx16(data[8]),sx16(control[1]),sx16(control[1]),sx16(control[1]),sx16(control[2]),sx16(control[2]),sx16(control[2])};
+ int m[9];
+ if(matrix<3){
+  // Five packed control words hold the nine signed 16-bit matrix entries.
+  const uint32_t* c=&control[matrix*8];
+  m[0]=sx16(c[0]);m[1]=sx16(c[0]>>16);m[2]=sx16(c[1]);
+  m[3]=sx16(c[1]>>16);m[4]=sx16(c[2]);m[5]=sx16(c[2]>>16);
+  m[6]=sx16(c[3]);m[7]=sx16(c[3]>>16);m[8]=sx16(c[4]);
+ }else{
+  // Matrix selector 3 is the hardware's "garbage" matrix.
+  const int r=int(data[6]&255)*16,ir0=sx16(data[8]),c1=sx16(control[1]),c2=sx16(control[2]);
+  m[0]=-r;m[1]=r;m[2]=ir0;m[3]=c1;m[4]=c1;m[5]=c1;m[6]=c2;m[7]=c2;m[8]=c2;
+ }
+ const unsigned tbase=translation==0?5:translation==1?13:21;
  std::array<int64_t,3> result{};
  for(unsigned row=0;row<3;row++){
-  int64_t sum=translation<3?sx32(control[(translation==0?5:translation==1?13:21)+row])*4096:0;
-  for(unsigned col=0;col<3;col++)sum=wrap44(row+1,sum+int64_t(m[row*3+col])*v[col]);
+  int64_t sum=translation<3?sx32(control[tbase+row])*4096:0;
+  sum=wrap44(row+1,sum+int64_t(m[row*3])*v[0]);
+  sum=wrap44(row+1,sum+int64_t(m[row*3+1])*v[1]);
+  sum=wrap44(row+1,sum+int64_t(m[row*3+2])*v[2]);
   result[row]=sum;
  }
  return result;
@@ -76,10 +135,10 @@ void Gte::depth(const std::array<int64_t,3>& base,unsigned shift,bool positive){
 }
 unsigned Gte::divide(unsigned h,unsigned z){
  if(h>=z*2){control[31]|=1u<<17;return 0x1ffff;}
- unsigned shift=0;for(unsigned b=z;b<0x8000;b<<=1)shift++;
+ // Normalise the divisor into 0x8000..0xffff (z is non-zero here because h>=0 always matched z==0 above).
+ const unsigned shift=z>=0x8000?0u:clz32(z)-16u;
  const uint32_t n=h<<shift,d=z<<shift,index=(d-0x7fc0)>>7;
- const unsigned table=unsigned(std::max(0,int((0x40000/(index+0x100)+1)/2)-0x101));
- const uint32_t u=table+0x101,d1=(0x2000080-d*u)>>8,d2=(0x80+d1*u)>>8;
+ const uint32_t u=unr_table.value[index]+0x101u,d1=(0x2000080-d*u)>>8,d2=(0x80+d1*u)>>8;
  return unsigned(std::min(uint64_t(0x1ffff),(uint64_t(n)*d2+0x8000)>>16));
 }
 void Gte::project(unsigned n,unsigned shift,bool positive,bool last){
@@ -88,9 +147,10 @@ void Gte::project(unsigned n,unsigned shift,bool positive,bool last){
  ir(1,sx32(data[25]),positive);ir(2,sx32(data[26]),positive);
  data[11]=uint32_t(std::clamp(sx32(data[27]),int64_t(positive?0:-32768),int64_t(32767)));
  // RTPS IR3 flag uses raw Z>>12 and signed range even when sf=0/lm=1.
- saturated(values[2]>>12,-32768,32767,22);
+ const int64_t z=values[2]>>12;
+ saturated(z,-32768,32767,22);
  data[16]=data[17];data[17]=data[18];data[18]=data[19];
- data[19]=uint32_t(saturated(values[2]>>12,0,65535,18));
+ data[19]=uint32_t(saturated(z,0,65535,18));
  const unsigned quotient=divide(control[26]&0xffff,data[19]);
  const int64_t x=int64_t(quotient)*sx16(data[9])+sx32(control[24]);
  const int64_t y=int64_t(quotient)*sx16(data[10])+sx32(control[25]);
@@ -101,7 +161,7 @@ void Gte::project(unsigned n,unsigned shift,bool positive,bool last){
 }
 bool Gte::execute(uint32_t opcode){
  const unsigned cmd=opcode&63,shift=(opcode&(1u<<19))?12:0;const bool positive=opcode&1024;
- switch(cmd){case 1:case 6:case 12:case 16:case 17:case 18:case 19:case 20:case 22:case 27:case 28:case 30:case 32:case 40:case 41:case 42:case 45:case 46:case 48:case 61:case 62:case 63:break;default:last_command=opcode;return false;}
+ if(GTE_UNLIKELY(!((valid_commands>>cmd)&1))){last_command=opcode;return false;}
  commands++;last_command=opcode;control[31]=0;
  if(cmd==1||cmd==48){const unsigned count=cmd==1?1:3;for(unsigned n=0;n<count;n++)project(n,shift,positive,n+1==count);}
  else if(cmd==6){

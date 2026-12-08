@@ -32,6 +32,10 @@ struct Bus {
     uint64_t irq0_latch_requests=0,irq0_latch_edges=0,irq0_ack_writes=0,irq0_ack_clears=0;
     void sample_irq_lines();
     void tick_timers(CpuProfileCounters* profile=nullptr);
+    void tick_timers_batch(unsigned count);
+    bool devices_quiet()const;
+    unsigned quiet_span(unsigned limit)const;
+    template<bool Quiet> bool tick_impl(CpuProfileCounters* profile);
     std::array<uint32_t,9> memory_control{};
     uint32_t ram_control=0,cache_control=0;
     uint16_t irq_status=0,irq_mask=0;

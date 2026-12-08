@@ -12,7 +12,7 @@ struct AtomicElapsedTimer {
  ~AtomicElapsedTimer(){total.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count()),std::memory_order_relaxed);}
 };
 }
-bool AudioOutput::open(Spu& spu,std::mutex& machine){
+bool AudioOutput::open(Spu& spu,MachineMutex& machine){
  close();result=MMSYSERR_NOERROR;starvations=host_drops=0;work_ns=machine_lock_wait_ns=0;buffered=0;playback_ratio=1;mmcss=false;quit=false;
  event=CreateEventW(nullptr,TRUE,FALSE,nullptr);
   if(!event){const auto error=GetLastError();win_diag::write_event("AudioOutput",("CreateEventW GetLastError="+std::to_string(error)).c_str(),true);result=MMSYSERR_ERROR;return false;}
@@ -48,7 +48,7 @@ void AudioOutput::close(){
  }
  if(event){CloseHandle(event);event=nullptr;}
 }
-void AudioOutput::run(Spu& spu,std::mutex& machine){
+void AudioOutput::run(Spu& spu,MachineMutex& machine){
  using Clock=std::chrono::steady_clock;const auto start=Clock::now();
  // MMCSS registration is scoped to this worker and reverted on every return/exception.
  DWORD task_index=0;
@@ -61,7 +61,7 @@ void AudioOutput::run(Spu& spu,std::mutex& machine){
   WaitForSingleObject(event,4);ResetEvent(event);if(quit)break;
   std::deque<int16_t> incoming;uint64_t generated=0;
    const auto lock_start=Clock::now();
-   {std::lock_guard<std::mutex> lock(machine);const auto acquired=Clock::now();
+   {std::lock_guard<MachineMutex> lock(machine);const auto acquired=Clock::now();
     machine_lock_wait_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(acquired-lock_start).count()),std::memory_order_relaxed);
     incoming.swap(spu.audio);generated=spu.generated_frames;}
    AtomicElapsedTimer work_timer(work_ns);
