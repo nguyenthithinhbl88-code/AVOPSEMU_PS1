@@ -44,7 +44,7 @@ int main(){try{
  ps1::Bus fatal;ps1::Cpu f(fatal);f.reset(0x1000);f.cop0[12]=0;
  fatal.write32(0x1000,0xffffffff);fatal.write32(0x80,0x24090040);fatal.write32(0x84,0x08000028);fatal.write32(0x88,0);
  fatal.write32(0xa0,0x08000800);fatal.write32(0xa4,0);fatal.write32(0x2000,0x08000800);fatal.write32(0x2004,0);
- std::mutex machine;ps1::Runner runner(f,machine);runner.start(false);
+ ps1::MachineMutex machine;ps1::Runner runner(f,machine);runner.start(false);
  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
  while(runner.active()&&std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
  runner.stop();ck(f.bios_system_error&&f.instructions<=10&&f.first_fault.pc==0x1000,"fatal BIOS loop pauses worker promptly");
