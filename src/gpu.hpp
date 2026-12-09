@@ -43,7 +43,16 @@ struct Gpu {
  unsigned pixel_fraction=0,timer_dots=0;
  bool video_hblank=true,timer_hblank_rise=false;
  uint64_t display_revision=0;
- bool tick_video(unsigned timer_sources=0);
+ // Fast path inline: no timer needs video signals and the scanline does not end, so nothing else changes.
+ inline bool tick_video(unsigned timer_sources=0){
+  timer_dots=0;timer_hblank_rise=false;
+  unsigned elapsed=1,fraction=video_fraction+4;
+  if(fraction>=7){fraction-=7;elapsed=2;}
+  video_fraction=fraction;video_dot+=elapsed;
+  if(!timer_sources&&video_dot<((display[3]&8)?3406u:3413u))return false;
+  return tick_video_event(timer_sources,elapsed);
+ }
+ bool tick_video_event(unsigned timer_sources,unsigned elapsed);
  // Number of consecutive tick_video(timer_sources) calls that only advance the fractional video clock
  // (no scanline wrap, no HBlank edge, no dot-clock timer input). 0 means: use tick_video.
  unsigned video_quiet_ticks(unsigned timer_sources)const;

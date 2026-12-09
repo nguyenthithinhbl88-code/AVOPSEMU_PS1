@@ -142,6 +142,9 @@ struct Cpu {
     void record_diagnostic_error(const char* message)noexcept;
     void reset(uint32_t entry=0xbfc00000);
     void step();
+    template<bool Profile> void step_impl();
+    void raise_debug_break(uint32_t ip,uint32_t opcode,CpuDebugBreakReason reason,unsigned code);
+    void raise_exception(uint32_t ip,uint32_t fetched_opcode,bool has_opcode,bool in_delay,bool taken_delay,uint32_t delay_target,unsigned code,unsigned coprocessor,bool debug);
 };
 void load_exe(Bus& bus,Cpu& cpu,const std::vector<uint8_t>& bytes);
 void boot_disc(Bus& bus,Cpu& cpu,bool direct);

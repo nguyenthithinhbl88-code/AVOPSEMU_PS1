@@ -44,16 +44,9 @@ void Gpu::video_advance_quiet(unsigned ticks){
 }
 // Timing per psx-spx "GPU Timings": video clock = CPU clock * 11/7; 3413 (NTSC) / 3406 (PAL)
 // video clocks per line, 263 / 314 lines; dotclock = video clock / 10, 8, 7, 5 or 4.
-bool Gpu::tick_video(unsigned timer_sources){
- timer_dots=0;timer_hblank_rise=false;
- // 11/7 = 1 + 4/7. video_fraction is always 0..6, so one compare replaces divide/modulo.
- unsigned elapsed=1,fraction=video_fraction+4;
- if(fraction>=7){fraction-=7;elapsed=2;}
- video_fraction=fraction;video_dot+=elapsed;
+bool Gpu::tick_video_event(unsigned timer_sources,unsigned elapsed){
  const bool pal=display[3]&8;
  const unsigned clocks=pal?3406u:3413u;
- // Hot path: no timer needs video signals and the scanline does not end, so nothing else can change.
- if(!timer_sources&&video_dot<clocks)return false;
  const bool was_hblank=video_hblank,was_vblank=video_vblank;
  if(timer_sources&1){
   static constexpr unsigned dividers[]={10,8,5,4};

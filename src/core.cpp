@@ -7,6 +7,14 @@
 #include <iomanip>
 #include <cstring>
 #include <chrono>
+// Portable inlining hints (GCC/Clang use attributes, MSVC uses declspec/forceinline).
+#if defined(_MSC_VER) && !defined(__clang__)
+#define AVOPSEMU_COLD_NOINLINE __declspec(noinline)
+#define AVOPSEMU_INLINE_LAMBDA
+#else
+#define AVOPSEMU_COLD_NOINLINE __attribute__((noinline,cold))
+#define AVOPSEMU_INLINE_LAMBDA __attribute__((always_inline))
+#endif
 namespace ps1 {
 static std::runtime_error bus_error(const char* operation,uint32_t a){std::ostringstream s;s<<operation<<" @ 0x"<<std::hex<<std::setw(8)<<std::setfill('0')<<a;return std::runtime_error(s.str());}
 static uint32_t physical(uint32_t a) { return a & 0x1fffffff; }
@@ -210,10 +218,11 @@ void Bus::write16(uint32_t a,uint16_t v){
  write8(a,uint8_t(v));write8(a+1,uint8_t(v>>8));
 }
 uint32_t Bus::read32(uint32_t a) const {
-    if(!(a&3)&&(physical(a)==0x1f801040||physical(a)==0x1f801050)){auto& port=sio[(physical(a)-0x1f801040)/16];port.clocks=cd.clocks;port.context_pc=writer_cpu?writer_pc:0;return port.read_data(4);}
     // CPU instruction fetches and ordinary RAM loads avoid four MMIO decodes.
+    // RAM never overlaps the SIO ports, so it is tested first.
     const uint32_t p=physical(a);
      if(!(a&3)&&p<0x800000){const auto i=p&0x1fffff;return load_le32(ram.data()+i);}
+    if(!(a&3)&&(p==0x1f801040||p==0x1f801050)){auto& port=sio[(p-0x1f801040)/16];port.clocks=cd.clocks;port.context_pc=writer_cpu?writer_pc:0;return port.read_data(4);}
      if(!(a&3)&&p>=0x1fc00000&&p<0x1fc80000){const auto i=p-0x1fc00000;return load_le32(bios.data()+i);}
     // Scratchpad words (heavily used by games) must not fall through the MMIO decoders.
     if(!(a&3)&&p>=0x1f800000&&p<0x1f800400)return load_le32(scratch.data()+(p-0x1f800000));
@@ -358,36 +367,54 @@ void Cpu::record_diagnostic_error(const char* message)noexcept{
     const auto context=current_cpu_crash_context();item.pc=context.valid?context.pc:pc;item.opcode=context.valid?context.opcode:0;item.has_opcode=context.valid;
     item.status=cop0[12];item.cause=cop0[13];item.epc=cop0[14];if(message){std::strncpy(item.message,message,sizeof(item.message)-1);item.message[sizeof(item.message)-1]='\0';}
 }
-void Cpu::step() {
-    struct WriterScope {Bus& b;~WriterScope(){b.writer_cpu=false;}} writer_scope{bus};
-    bus.writer_cpu=false;
-    const uint32_t ip=pc;
-    uint32_t fetched_opcode=0;bool has_opcode=false;
-    auto request_debug_break=[&](CpuDebugBreakReason reason,unsigned code){debug_break_pending=true;debug_break_reason=reason;debug_break_pc=ip;debug_break_opcode=has_opcode?fetched_opcode:0;debug_break_code=code;};
-    if(debugger_tools_active){
-        if(debug_break_pending)return;
-        if(pc_breakpoint_active&&ip==debug_options.pc_breakpoint_address){
-            if(skip_pc_break_once)skip_pc_break_once=false;
-            else{request_debug_break(CpuDebugBreakReason::ProgramCounter,0);return;}
-        }
+// Direct RAM/scratchpad access for CPU loads and stores (software fastmem). Each helper reproduces the first
+// matching branch of the corresponding Bus access for those regions and defers everything else to the Bus.
+static inline uint32_t cpu_read32(const Bus& bus,uint32_t a){
+    const uint32_t p=physical(a);
+    if(!(a&3)){
+        if(p<0x800000)return load_le32(bus.ram.data()+(p&0x1fffff));
+        if(p>=0x1f800000&&p<0x1f800400)return load_le32(bus.scratch.data()+(p-0x1f800000));
     }
-    const bool profile_sample=profiling_active&&debug_options.profile_sample_interval&&(instructions%debug_options.profile_sample_interval==0);
-    CpuProfileStepTimer sampled_step(profile_sample?&profile_counters:nullptr);
-    if(profile_sample)profile_counters.sampled_steps++;
-    auto tick_devices=[&](){
-        if(!profile_sample){bus.tick_timers();return;}
-        profile_counters.device_tick_calls++;
-        const auto start=CpuProfileClock::now();
-#ifdef AVOPSEMU_ENABLE_CPU_PROFILE
-        bus.tick_timers(&profile_counters);
-#else
-        bus.tick_timers();
-#endif
-        profile_counters.device_tick_ns+=cpu_profile_elapsed_ns(start,profile_counters.clock_pair_overhead_ns);
-    };
-    const bool in_delay=delay_slot,taken_delay=delay_slot&&branch_taken;
-    const uint32_t delay_target=next_pc;
-    auto exception=[&](unsigned code,unsigned coprocessor=0,bool debug=false) {
+    return bus.read32(a);
+}
+static inline uint16_t cpu_read16(const Bus& bus,uint32_t a){
+    const uint32_t p=physical(a);
+    if(!(a&1)){
+        if(p<0x800000){const unsigned i=p&0x1fffff;return uint16_t(bus.ram[i]|(uint16_t(bus.ram[i+1])<<8));}
+        if(p>=0x1f800000&&p<0x1f800400){const unsigned i=p-0x1f800000;return uint16_t(bus.scratch[i]|(uint16_t(bus.scratch[i+1])<<8));}
+    }
+    return bus.read16(a);
+}
+static inline uint8_t cpu_read8(const Bus& bus,uint32_t a){
+    const uint32_t p=physical(a);
+    if(p<0x800000)return bus.ram[p&0x1fffff];
+    if(p>=0x1f800000&&p<0x1f800400)return bus.scratch[p-0x1f800000];
+    return bus.read8(a);
+}
+static inline void cpu_write32(Bus& bus,uint32_t a,uint32_t v){
+    const uint32_t p=physical(a);
+    if(!(a&3)){
+        if(p<0x800000){if(((p&0x1fffff)^Bus::watched_byte)<4)bus.watch_ram_write(a,v,4);store_le32(bus.ram.data()+(p&0x1fffff),v);return;}
+        if(p>=0x1f800000&&p<0x1f800400){store_le32(bus.scratch.data()+(p-0x1f800000),v);return;}
+    }
+    bus.write32(a,v);
+}
+static inline void cpu_write16(Bus& bus,uint32_t a,uint16_t v){
+    const uint32_t p=physical(a);
+    if(!(a&1)){
+        if(p<0x800000){const unsigned i=p&0x1fffff;if((i^Bus::watched_byte)<2)bus.watch_ram_write(a,v,2);bus.ram[i]=uint8_t(v);bus.ram[i+1]=uint8_t(v>>8);return;}
+        if(p>=0x1f800000&&p<0x1f800400){const unsigned i=p-0x1f800000;bus.scratch[i]=uint8_t(v);bus.scratch[i+1]=uint8_t(v>>8);return;}
+    }
+    bus.write16(a,v);
+}
+static inline void cpu_write8(Bus& bus,uint32_t a,uint8_t v){
+    const uint32_t p=physical(a);
+    if(p<0x800000){const unsigned i=p&0x1fffff;if(i==Bus::watched_byte)bus.watch_ram_write(a,v,1);bus.ram[i]=v;return;}
+    if(p>=0x1f800000&&p<0x1f800400){bus.scratch[p-0x1f800000]=v;return;}
+    bus.write8(a,v);
+}
+AVOPSEMU_COLD_NOINLINE void Cpu::raise_debug_break(uint32_t ip,uint32_t opcode,CpuDebugBreakReason reason,unsigned code){debug_break_pending=true;debug_break_reason=reason;debug_break_pc=ip;debug_break_opcode=opcode;debug_break_code=code;}
+AVOPSEMU_COLD_NOINLINE void Cpu::raise_exception(uint32_t ip,uint32_t fetched_opcode,bool has_opcode,bool in_delay,bool taken_delay,uint32_t delay_target,unsigned code,unsigned coprocessor,bool debug){
         const uint32_t previous_status=cop0[12];
         if(code==10){reserved_exceptions++;last_reserved_pc=ip;last_reserved_opcode=fetched_opcode;}
         cop0[13]=(cop0[13]&0x0000ff00u)|(code<<2)|(code==11?(coprocessor<<28):0)|(in_delay?0x80000000u:0)|(taken_delay?0x40000000u:0);
@@ -403,9 +430,39 @@ void Cpu::step() {
         if(debug_options.diagnostic_logging){
             auto& item=diagnostic_history[diagnostic_total++%diagnostic_history.size()];item=DiagnosticEvent{};item.kind=DiagnosticKind::Exception;item.instruction=instructions;item.pc=ip;item.opcode=fetched_opcode;item.has_opcode=has_opcode;item.status=previous_status;item.cause=cop0[13];item.epc=cop0[14];item.code=uint8_t(code);item.in_delay=in_delay;
         }
-        if(code==10&&debug_options.break_on_reserved_instruction)request_debug_break(CpuDebugBreakReason::ReservedInstruction,code);
-        else if(debug_options.break_on_cpu_exception)request_debug_break(CpuDebugBreakReason::CpuException,code);
+        if(code==10&&debug_options.break_on_reserved_instruction){debug_break_pending=true;debug_break_reason=CpuDebugBreakReason::ReservedInstruction;debug_break_pc=ip;debug_break_opcode=has_opcode?fetched_opcode:0;debug_break_code=code;}
+        else if(debug_options.break_on_cpu_exception){debug_break_pending=true;debug_break_reason=CpuDebugBreakReason::CpuException;debug_break_pc=ip;debug_break_opcode=has_opcode?fetched_opcode:0;debug_break_code=code;}
+    }
+template<bool Profile> void Cpu::step_impl() {
+    struct WriterScope {Bus& b;~WriterScope(){b.writer_cpu=false;}} writer_scope{bus};
+    bus.writer_cpu=false;
+    const uint32_t ip=pc;
+    uint32_t fetched_opcode=0;bool has_opcode=false;
+    auto request_debug_break=[&](CpuDebugBreakReason reason,unsigned code) AVOPSEMU_INLINE_LAMBDA {raise_debug_break(ip,has_opcode?fetched_opcode:0,reason,code);};
+    if(debugger_tools_active){
+        if(debug_break_pending)return;
+        if(pc_breakpoint_active&&ip==debug_options.pc_breakpoint_address){
+            if(skip_pc_break_once)skip_pc_break_once=false;
+            else{request_debug_break(CpuDebugBreakReason::ProgramCounter,0);return;}
+        }
+    }
+    const bool profile_sample=Profile&&debug_options.profile_sample_interval&&(instructions%debug_options.profile_sample_interval==0);
+    CpuProfileStepTimer sampled_step(profile_sample?&profile_counters:nullptr);
+    if(profile_sample)profile_counters.sampled_steps++;
+    auto tick_devices=[&](){
+        if(!profile_sample){bus.tick_timers();return;}
+        profile_counters.device_tick_calls++;
+        const auto start=CpuProfileClock::now();
+#ifdef AVOPSEMU_ENABLE_CPU_PROFILE
+        bus.tick_timers(&profile_counters);
+#else
+        bus.tick_timers();
+#endif
+        profile_counters.device_tick_ns+=cpu_profile_elapsed_ns(start,profile_counters.clock_pair_overhead_ns);
     };
+    const bool in_delay=delay_slot,taken_delay=delay_slot&&branch_taken;
+    const uint32_t delay_target=next_pc;
+    auto exception=[&](unsigned code,unsigned coprocessor=0,bool debug=false) AVOPSEMU_INLINE_LAMBDA {raise_exception(ip,fetched_opcode,has_opcode,in_delay,taken_delay,delay_target,code,coprocessor,debug);};
     cop0[13]=(cop0[13]&~0x400u)|((bus.irq_status&bus.irq_mask)?0x400u:0);
     bool take_irq=(cop0[12]&1)&&(cop0[12]&cop0[13]&0xff00);
     // PS1 quirk: a GTE command at the interrupted PC still executes on hardware, and the BIOS
@@ -475,37 +532,37 @@ void Cpu::step() {
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
         if(profile_sample){profile_counters.bus_access_calls++;const auto start=CpuProfileClock::now();const auto value=bus.read8(target);profile_counters.bus_read_ns+=cpu_profile_elapsed_ns(start,profile_counters.clock_pair_overhead_ns);return value;}
 #endif
-        return bus.read8(target);
+        return cpu_read8(bus,target);
     };
     auto bus_read16=[&](uint32_t target)->uint16_t{
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
         if(profile_sample){profile_counters.bus_access_calls++;const auto start=CpuProfileClock::now();const auto value=bus.read16(target);profile_counters.bus_read_ns+=cpu_profile_elapsed_ns(start,profile_counters.clock_pair_overhead_ns);return value;}
 #endif
-        return bus.read16(target);
+        return cpu_read16(bus,target);
     };
     auto bus_read32=[&](uint32_t target)->uint32_t{
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
         if(profile_sample){profile_counters.bus_access_calls++;const auto start=CpuProfileClock::now();const auto value=bus.read32(target);profile_counters.bus_read_ns+=cpu_profile_elapsed_ns(start,profile_counters.clock_pair_overhead_ns);return value;}
 #endif
-        return bus.read32(target);
+        return cpu_read32(bus,target);
     };
     auto bus_write8=[&](uint32_t target,uint8_t value){
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
         if(profile_sample){profile_counters.bus_access_calls++;const auto start=CpuProfileClock::now();bus.write8(target,value);profile_counters.bus_write_ns+=cpu_profile_elapsed_ns(start,profile_counters.clock_pair_overhead_ns);return;}
 #endif
-        bus.write8(target,value);
+        cpu_write8(bus,target,value);
     };
     auto bus_write16=[&](uint32_t target,uint16_t value){
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
         if(profile_sample){profile_counters.bus_access_calls++;const auto start=CpuProfileClock::now();bus.write16(target,value);profile_counters.bus_write_ns+=cpu_profile_elapsed_ns(start,profile_counters.clock_pair_overhead_ns);return;}
 #endif
-        bus.write16(target,value);
+        cpu_write16(bus,target,value);
     };
     auto bus_write32=[&](uint32_t target,uint32_t value){
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
         if(profile_sample){profile_counters.bus_access_calls++;const auto start=CpuProfileClock::now();bus.write32(target,value);profile_counters.bus_write_ns+=cpu_profile_elapsed_ns(start,profile_counters.clock_pair_overhead_ns);return;}
 #endif
-        bus.write32(target,value);
+        cpu_write32(bus,target,value);
     };
     auto dma_subword_write=[&](uint32_t target,uint32_t value,unsigned width){
 #ifdef AVOPSEMU_ENABLE_CPU_PROFILE
@@ -630,8 +687,9 @@ void Cpu::step() {
     }
     }
     if(profile_sample){profile_counters.phase_timer_pairs++;const auto elapsed=cpu_profile_elapsed_ns(execute_start,profile_counters.clock_pair_overhead_ns);profile_counters.execute_ns+=elapsed;profile_counters.sampled_execute_ns[op]+=elapsed;}
-    r[0]=0;if(profile_sample){tick_devices();for(unsigned cycle=0;cycle<extra_cycles;cycle++)tick_devices();}else bus.tick_timers_batch(1+extra_cycles);
+    r[0]=0;if(profile_sample){tick_devices();for(unsigned cycle=0;cycle<extra_cycles;cycle++)tick_devices();}else if(extra_cycles==0)bus.tick_impl<false>(nullptr);else bus.tick_timers_batch(1+extra_cycles);
 }
+void Cpu::step(){if(profiling_active)step_impl<true>();else step_impl<false>();}
 std::string Cpu::failure_summary()const{
  std::ostringstream out;out<<"BIOS SystemError A0(40)";
  if(first_fault.valid)out<<" after CPU exception "<<std::dec<<first_fault.code<<" at 0x"<<std::hex<<first_fault.pc<<" opcode=0x"<<first_fault.opcode;
