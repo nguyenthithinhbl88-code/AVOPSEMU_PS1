@@ -27,23 +27,22 @@ In the developer's current BIOS test, AVOPSEMU PS1 runs at approximately:
 
 - **60 FPS GDI** — host-side frame submission rate through the Windows GDI renderer.
 - **59 Hz PS1** — modeled PlayStation VBlank frequency reported by the emulator.
+-<img width="1920" height="1080" alt="Screenshot (1362)" src="https://github.com/user-attachments/assets/5ed66489-4c20-48c5-baec-50416cea31bd" />
+ 
+
 
 These are different measurements. GDI FPS describes host rendering submissions; PS1 Hz describes the emulated console's video timing. They are not the monitor's physical refresh rate and do not represent a universal in-game FPS result.
 
 Performance depends on the BIOS, game, host computer, frontend, and test conditions.
 
----
+
 
 ## Gran Turismo 2 – In-Game
 
 Gran Turismo 2 has reached in-game execution in AVOPSEMU PS1. This is a real-game compatibility milestone; it is not a claim of full compatibility or full-speed gameplay in every situation.
 
-### Actual In-Game Screenshot
 
-<!-- Paste your Gran Turismo 2 screenshot below. -->
-<!-- Example: ![Gran Turismo 2 running in AVOPSEMU PS1](docs/images/gran-turismo-2-in-game.png) -->
-
-
+<img width="1920" height="1080" alt="Screenshot (1364)" src="https://github.com/user-attachments/assets/09d4f650-0ac6-447e-a95d-eed46c7995c8" />
 
 ---
 
