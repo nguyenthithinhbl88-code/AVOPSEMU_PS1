@@ -1,7 +1,6 @@
-AVOPSEMU PS1 v65
+AVOPSEMU PS1 v67
 An Experimental Sony PlayStation 1 Emulator Written in C++17
 AVOPSEMU PS1 is an experimental Sony PlayStation 1 (PS1 / PSX) emulator written in C++17 for Windows x64. The project now provides two optional desktop frontends over the same PS1 emulation codebase:
-- Win32 / GDI — the original native Windows frontend, built as AVOPSEMU.exe.
 - Qt 6 Widgets — an additional Windows frontend, built as AVOPSEMU_Qt.exe when AVOPSEMU_QT=ON.
 The emulator focuses on software emulation of the original PlayStation hardware, including CPU execution, GPU rendering, CD-ROM processing, DMA transfers, SPU audio, SIO communication, timers, interrupts, and game compatibility. The project is experimental: hardware accuracy, game compatibility, and performance continue to evolve, and the project does not claim cycle-perfect emulation or full compatibility with every commercial game.
 
