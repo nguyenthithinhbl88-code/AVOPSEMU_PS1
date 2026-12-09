@@ -16,7 +16,9 @@ class Runner {
 public:
  Runner(Cpu& c,MachineMutex& m):cpu(c),machine(m){}
  ~Runner(){stop();}
- void start(bool paced=true);
+ // device_clock=true paces on the emulated machine clock (Bus tick count, includes RAM wait states), so game speed never
+ // depends on the host monitor refresh rate; false keeps the old instruction-count pacing.
+ void start(bool paced=true,bool device_clock=true);
  void stop();
  bool active()const{return alive.load();}
    bool debugger_paused_at_break()const{return debugger_paused.load();}

@@ -21,7 +21,7 @@ constexpr unsigned category_count=sizeof(categories)/sizeof(categories[0]);
 constexpr int category_id=1000,theme_id=1100,accent_id=1101,font_id=1102;
 constexpr int toolbar_id=1110,status_id=1111,fps_id=1112,sidebar_id=1113,debugger_id=1114;
 constexpr int reset_ui_id=1120,export_id=1121,import_id=1122;
-constexpr int mute_id=1200,pace_id=1201,bios_id=1202;
+constexpr int mute_id=1200,pace_id=1201,bios_id=1202,pace_clock_id=1203;
 constexpr int default_keys_id=1300,wasd_keys_id=1301,neutral_id=1302,key_base_id=1320;
 constexpr int stretch_screen_id=1400,fullscreen_id=1401;
 constexpr int cpu_profiler_id=1500,cpu_profile_interval_id=1501,cpu_trace_id=1502,cpu_trace_size_id=1503,cpu_trace_export_id=1504;
@@ -327,6 +327,8 @@ void build_page(WindowState& state){
 		add_checkbox(state,L"Limit execution to modeled 1x speed",pace_id,92,p.limit_speed);
 		add_label(state,L"This option is connected to Runner pacing. Turning it off runs as fast as the host allows.",136,44);
 		add_label(state,L"VSync is not available in the GDI presentation path; modeled VBlank is not display FPS.",190,44);
+		add_checkbox(state,L"Pace on emulated PS1 clock (fixes running too fast on 110/120 Hz+ monitors)",pace_clock_id,246,p.pace_device_clock);
+		add_label(state,L"On: speed follows the modeled 33.8688 MHz machine clock (NTSC ~59.9 Hz / PAL ~50 Hz VBlank) and never the monitor refresh rate. Off: legacy instruction-count pacing, which runs fast because RAM wait states are not counted. Applies when Limit execution is on.",290,92);
 		break;
 	case 6:{
 		add_label(state,L"Keyboard profile: choose a preset, then select a mapping and press a key.",78,30);
@@ -427,6 +429,7 @@ LRESULT CALLBACK settings_proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
 		else if(id==cpu_diagnostics_id)p.cpu_diagnostic_logging=SendMessageW(reinterpret_cast<HWND>(lp),BM_GETCHECK,0,0)==BST_CHECKED;
 		else if(id==mute_id)p.muted=SendMessageW(reinterpret_cast<HWND>(lp),BM_GETCHECK,0,0)==BST_CHECKED;
 		else if(id==pace_id)p.limit_speed=SendMessageW(reinterpret_cast<HWND>(lp),BM_GETCHECK,0,0)==BST_CHECKED;
+		else if(id==pace_clock_id)p.pace_device_clock=SendMessageW(reinterpret_cast<HWND>(lp),BM_GETCHECK,0,0)==BST_CHECKED;
 		else if(id==bios_id){if(state->actions.choose_bios)state->actions.choose_bios();build_page(*state);return 0;}
 		else if(id==default_keys_id){set_preset(p,false);apply_changes(*state);build_page(*state);return 0;}
 		else if(id==wasd_keys_id){set_preset(p,true);apply_changes(*state);build_page(*state);return 0;}
@@ -500,6 +503,7 @@ void restore_cpu_defaults(Preferences& value){
 	value.cpu_pc_breakpoint_enabled=defaults.cpu_pc_breakpoint_enabled;
 	value.cpu_pc_breakpoint_address=defaults.cpu_pc_breakpoint_address;
 	value.cpu_diagnostic_logging=defaults.cpu_diagnostic_logging;
+	value.cpu_fast_run=defaults.cpu_fast_run;
 }
 
 PreferenceLoadResult read_preferences(const std::filesystem::path& path,const std::filesystem::path& legacy_keyboard_path){
@@ -529,6 +533,7 @@ PreferenceLoadResult read_preferences(const std::filesystem::path& path,const st
 		   !read_boolean(source,L"UI",L"ShowDebugger",candidate.show_debugger,candidate.show_debugger,result.error)||
 		   !read_boolean(source,L"UI",L"StretchScreen",candidate.stretch_screen,candidate.stretch_screen,result.error)||
 		   !read_boolean(source,L"Hardware",L"LimitSpeed",candidate.limit_speed,candidate.limit_speed,result.error)||
+		   !read_boolean(source,L"Hardware",L"PaceByDeviceClock",candidate.pace_device_clock,candidate.pace_device_clock,result.error)||
 		   !read_boolean(source,L"Hardware",L"Muted",candidate.muted,candidate.muted,result.error)||
 		   !read_unsigned(source,L"Window",L"Width",candidate.window_width,1040,8192,candidate.window_width,result.error)||
 		   !read_unsigned(source,L"Window",L"Height",candidate.window_height,780,8192,candidate.window_height,result.error)||
@@ -546,7 +551,8 @@ PreferenceLoadResult read_preferences(const std::filesystem::path& path,const st
 			   !read_boolean(source,L"CPU",L"BreakOnException",candidate.cpu_break_on_exception,candidate.cpu_break_on_exception,result.error)||
 			   !read_boolean(source,L"CPU",L"PCBreakpointEnabled",candidate.cpu_pc_breakpoint_enabled,candidate.cpu_pc_breakpoint_enabled,result.error)||
 			   !read_unsigned(source,L"CPU",L"PCBreakpointAddress",0,0,0xffffffffu,breakpoint_address,result.error)||
-			   !read_boolean(source,L"CPU",L"DiagnosticLogging",candidate.cpu_diagnostic_logging,candidate.cpu_diagnostic_logging,result.error))return result;
+			   !read_boolean(source,L"CPU",L"DiagnosticLogging",candidate.cpu_diagnostic_logging,candidate.cpu_diagnostic_logging,result.error)||
+			   !read_boolean(source,L"CPU",L"FastRun",candidate.cpu_fast_run,candidate.cpu_fast_run,result.error))return result;
 			candidate.cpu_pc_breakpoint_address=breakpoint_address;
 		}
 	}else if(!read_keyboard(source,candidate,result.error))return result;
@@ -568,8 +574,8 @@ bool write_preferences(const std::filesystem::path& path,const Preferences& valu
 	   !put(L"UI",L"Theme",number(static_cast<unsigned>(value.theme)))||!put(L"UI",L"Accent",number(value.accent))||!put(L"UI",L"FontSize",number(value.font_size))||
 	   !put(L"UI",L"ShowToolbar",boolean(value.show_toolbar))||!put(L"UI",L"ShowStatus",boolean(value.show_status))||!put(L"UI",L"ShowFps",boolean(value.show_fps))||!put(L"UI",L"ShowSidebar",boolean(value.show_sidebar))||!put(L"UI",L"ShowDebugger",boolean(value.show_debugger))||!put(L"UI",L"StretchScreen",boolean(value.stretch_screen))||
 	   !put(L"CPU",L"ProfilerEnabled",boolean(value.cpu_profiler_enabled))||!put(L"CPU",L"ProfileSampleInterval",number(value.cpu_profile_sample_interval))||!put(L"CPU",L"InstructionTraceEnabled",boolean(value.cpu_trace_enabled))||!put(L"CPU",L"TraceBufferSize",number(value.cpu_trace_buffer_size))||
-	   !put(L"CPU",L"BreakOnReservedInstruction",boolean(value.cpu_break_on_reserved))||!put(L"CPU",L"BreakOnException",boolean(value.cpu_break_on_exception))||!put(L"CPU",L"PCBreakpointEnabled",boolean(value.cpu_pc_breakpoint_enabled))||!put(L"CPU",L"PCBreakpointAddress",number(value.cpu_pc_breakpoint_address))||!put(L"CPU",L"DiagnosticLogging",boolean(value.cpu_diagnostic_logging))||
-	   !put(L"Hardware",L"LimitSpeed",boolean(value.limit_speed))||!put(L"Hardware",L"Muted",boolean(value.muted))||!put(L"Hardware",L"BiosPath",value.bios_path)||
+	   !put(L"CPU",L"BreakOnReservedInstruction",boolean(value.cpu_break_on_reserved))||!put(L"CPU",L"BreakOnException",boolean(value.cpu_break_on_exception))||!put(L"CPU",L"PCBreakpointEnabled",boolean(value.cpu_pc_breakpoint_enabled))||!put(L"CPU",L"PCBreakpointAddress",number(value.cpu_pc_breakpoint_address))||!put(L"CPU",L"DiagnosticLogging",boolean(value.cpu_diagnostic_logging))||!put(L"CPU",L"FastRun",boolean(value.cpu_fast_run))||
+	   !put(L"Hardware",L"LimitSpeed",boolean(value.limit_speed))||!put(L"Hardware",L"PaceByDeviceClock",boolean(value.pace_device_clock))||!put(L"Hardware",L"Muted",boolean(value.muted))||!put(L"Hardware",L"BiosPath",value.bios_path)||
 	   !put(L"Keyboard",L"Wasd",boolean(value.wasd_profile))||!put(L"Keyboard",L"NeutralOpposites",boolean(value.neutral_opposites))||
 	   !put(L"Window",L"Width",number(value.window_width))||!put(L"Window",L"Height",number(value.window_height))||!put(L"Window",L"Maximized",boolean(value.window_maximized))||!put(L"Window",L"Fullscreen",boolean(value.fullscreen)))return false;
 	for(unsigned i=0;i<value.keyboard_keys.size();i++)if(!put(L"Keyboard",(L"Key"+std::to_wstring(i)).c_str(),number(value.keyboard_keys[i])))return false;

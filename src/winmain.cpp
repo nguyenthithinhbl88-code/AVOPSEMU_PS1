@@ -33,7 +33,7 @@ std::unique_ptr<ps1::Runner> runner;
 ps1::AudioOutput audio_output;
 std::vector<uint32_t> presentation_pixels;
 ps1::Gpu presentation; // UI-owned VRAM snapshot; convert RGB after releasing the core lock
-bool limit_speed=true,muted=false;
+bool limit_speed=true,pace_device_clock=true,muted=false;
 avopsui::Preferences preferences;
 std::filesystem::path preferences_path;
 HWND settings_button=nullptr,settings_window=nullptr,library_button=nullptr,library_window=nullptr;
@@ -336,7 +336,7 @@ void start_run(HWND w){
  {std::lock_guard<ps1::MachineMutex> lock(machine_mutex);bus->spu.audio.clear();bus->sio[0].connected=true;bus->sio[0].host_input=&host_pad;}
  audio_output.set_muted(muted);
  const bool audio_ok=audio_output.open(bus->spu,machine_mutex);
- try{runner=std::make_unique<ps1::Runner>(*cpu,machine_mutex);runner->start(limit_speed);}
+ try{runner=std::make_unique<ps1::Runner>(*cpu,machine_mutex);runner->start(limit_speed,pace_device_clock);}
    catch(const std::exception& e){win_diag::write_event("Runner startup",e.what(),true);stop(w,true);std::string message=e.what();status=L"Run: "+std::wstring(message.begin(),message.end());refresh();return;}
  running=SetTimer(w,1,16,nullptr)!=0;
   if(!running){stop(w,true);status=L"Khong tao duoc UI timer.";}
@@ -360,14 +360,14 @@ void rebuild_ui_resources(){
  if(output)SendMessageW(output,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
 }
 void apply_preferences(HWND w){
- const bool restart=running&&limit_speed!=preferences.limit_speed;
+ const bool restart=running&&(limit_speed!=preferences.limit_speed||pace_device_clock!=preferences.pace_device_clock);
  if(restart)stop(w);
  apply_cpu_debug_preferences();
  if(w&&preferences.fullscreen!=fullscreen){
   std::wstring error;
   if(!set_fullscreen_window(w,preferences.fullscreen,error)){preferences.fullscreen=fullscreen;show_fullscreen_error(w,error);}
  }
- limit_speed=preferences.limit_speed;muted=preferences.muted;wasd_profile=preferences.wasd_profile;
+ limit_speed=preferences.limit_speed;pace_device_clock=preferences.pace_device_clock;muted=preferences.muted;wasd_profile=preferences.wasd_profile;
  keyboard.keys=preferences.keyboard_keys;keyboard.neutral_opposites=preferences.neutral_opposites;keyboard.release();host_pad.clear();
  large_view=!preferences.show_sidebar;debug_visible=preferences.show_debugger;toolbar_visible=preferences.show_toolbar;status_visible=preferences.show_status;fps_hud_visible=preferences.show_fps;
   avopsui::apply_palette(preferences.theme,preferences.accent);avopsui::set_game_library_font_size(preferences.font_size);rebuild_ui_resources();
@@ -744,7 +744,7 @@ int run_gui(HINSTANCE h,int show){
    win_diag::write_event("Game library","Existing library could not be loaded; preserving it and using a recovery database",true);MessageBoxW(nullptr,(library_error+L"\n\nThe original file is preserved. A new library-recovery.tsv will be used.").c_str(),L"Game Library",MB_OK|MB_ICONWARNING);
    game_library_path=preferences_path.parent_path()/L"library-recovery.tsv";game_library=std::make_unique<avopsui::GameLibrary>(game_library_path);if(!game_library->load(library_error))throw std::runtime_error("Could not initialize recovery game library.");
   }
- limit_speed=preferences.limit_speed;muted=preferences.muted;wasd_profile=preferences.wasd_profile;
+ limit_speed=preferences.limit_speed;pace_device_clock=preferences.pace_device_clock;muted=preferences.muted;wasd_profile=preferences.wasd_profile;
  keyboard.keys=preferences.keyboard_keys;keyboard.neutral_opposites=preferences.neutral_opposites;
  large_view=!preferences.show_sidebar;debug_visible=preferences.show_debugger;toolbar_visible=preferences.show_toolbar;status_visible=preferences.show_status;fps_hud_visible=preferences.show_fps;
   avopsui::apply_palette(preferences.theme,preferences.accent);avopsui::set_game_library_font_size(preferences.font_size);rebuild_ui_resources();

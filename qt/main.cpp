@@ -57,7 +57,7 @@ static bool editSettings(QWidget* parent,avopsui::Preferences& v){
  check(ui,"Thanh công cụ",v.show_toolbar);check(ui,"Thanh trạng thái",v.show_status);check(ui,"Hiện thông số trên màn hình game (FPS, CPU, MIPS, VBlank)",v.show_fps);
  check(ui,"Thư viện game",v.show_sidebar);check(ui,"Debugger",v.show_debugger);
  auto* emu=page("Giả lập");
- check(emu,"Giới hạn tốc độ",v.limit_speed);check(emu,"Tắt tiếng",v.muted);check(emu,"Kéo giãn hình",v.stretch_screen);check(emu,"Toàn màn hình",v.fullscreen);
+ check(emu,"CPU run nhanh (gộp tick thiết bị khi an toàn; tự tắt khi bật Profiler/breakpoint)",v.cpu_fast_run);check(emu,"Giới hạn tốc độ",v.limit_speed);check(emu,"Khóa tốc độ theo xung máy PS1 (sửa lỗi chạy quá nhanh trên màn hình 110/120 Hz)",v.pace_device_clock);check(emu,"Tắt tiếng",v.muted);check(emu,"Kéo giãn hình",v.stretch_screen);check(emu,"Toàn màn hình",v.fullscreen);
  auto* dbg=page("CPU debug");
  check(dbg,"Profiler",v.cpu_profiler_enabled);number(dbg,"Lấy mẫu mỗi N lệnh",v.cpu_profile_sample_interval,64,65536);
  check(dbg,"Ghi trace lệnh",v.cpu_trace_enabled);number(dbg,"Bộ đệm trace (lũy thừa 2)",v.cpu_trace_buffer_size,128,16384);
@@ -226,7 +226,7 @@ struct Window:QMainWindow{
   if(const auto* g=library.find(current);g&&g->has_host_overrides){limit=g->limit_speed;mute=g->muted;}
   {Lock l(m->mutex);m->bus.spu.audio.clear();m->bus.sio[0].connected=true;m->bus.sio[0].host_input=&pad;}
   audio.set_muted(mute);if(!audio.open(m->bus.spu,m->mutex))statusBar()->showMessage("Không mở được âm thanh");
-  m->runner.start(limit);running=true;if(!currentExe&&!current.empty())library.begin_session(current);baseline();
+  m->runner.start(limit,prefs.pace_device_clock);running=true;if(!currentExe&&!current.empty())library.begin_session(current);baseline();
  }
  void pause(){if(!running)return;m->runner.stop();audio.close();running=false;pad.clear();library.pause_session();saveLibrary();emu->view->osd.clear();emu->view->update();set("Performance","Trạng thái","Đã dừng");}
  // Kernel + user time of this process, in 100 ns units (all threads).
@@ -261,7 +261,9 @@ struct Window:QMainWindow{
    row("Performance","Trạng thái","Đang chạy");row("Performance","FPS giả lập (VBlank/s)",f1((b.gpu.vblank_events-baseVblank)/sec));
    row("Performance","Tốc độ so với PS1",f1((b.cd.clocks-baseClocks)/sec/338688.0)+" %");row("Performance","MIPS",f1((c.instructions-baseInstr)/sec/1e6));
    row("Performance","Frame time hiển thị TB / p95",p.intervals?f1(p.average_ms)+" / "+f1(p.p95_ms)+" ms":na);
-   row("CPU","PC",hx(c.pc));row("CPU","Số lệnh",n(c.instructions));row("CPU","Thời gian luồng core",f1((core-baseCore)/sec/1e7)+" %");const uint64_t now=processTime();
+   row("CPU","PC",hx(c.pc));row("CPU","Số lệnh",n(c.instructions));
+   {const auto& rs=c.run_stats;const double all=double(rs.deferred+rs.exact);
+    row("CPU","CPU run: lệnh gộp tick (tích lũy)",all>0?f1(100.0*double(rs.deferred)/all)+" % — "+n(rs.phases)+" pha, "+n(rs.syncs)+" lần đồng bộ MMIO":na);}row("CPU","Thời gian luồng core",f1((core-baseCore)/sec/1e7)+" %");const uint64_t now=processTime();
    const QString hostCpu=now&&baseProcess?f1((now-baseProcess)/1e7/sec/std::max(1,QThread::idealThreadCount())*100)+" %":na;
    row("CPU","CPU host của AVOPSEMU (trên mọi luồng)",hostCpu);
    // VBlank model of the core: video clock = CPU * 11/7, fixed line length and line count.
@@ -300,7 +302,7 @@ struct Window:QMainWindow{
   o.instruction_trace_enabled=prefs.cpu_trace_enabled;o.trace_buffer_size=prefs.cpu_trace_buffer_size;
   o.break_on_reserved_instruction=prefs.cpu_break_on_reserved;o.break_on_cpu_exception=prefs.cpu_break_on_exception;
   o.pc_breakpoint_enabled=prefs.cpu_pc_breakpoint_enabled;o.pc_breakpoint_address=prefs.cpu_pc_breakpoint_address;o.diagnostic_logging=prefs.cpu_diagnostic_logging;
-  std::string err;Lock l(m->mutex);if(!m->cpu.configure_debug(o,err))statusBar()->showMessage(QString::fromStdString(err));
+  std::string err;Lock l(m->mutex);m->cpu.fast_run_enabled=prefs.cpu_fast_run;if(!m->cpu.configure_debug(o,err))statusBar()->showMessage(QString::fromStdString(err));
  }
  void save(){std::wstring e;if(!avopsui::write_preferences(prefsPath,prefs,e))QMessageBox::warning(this,"Không lưu được cài đặt",qs(e));}
  void saveLibrary(){std::wstring e;if(libraryOk&&!library.save(e))statusBar()->showMessage(qs(e));}

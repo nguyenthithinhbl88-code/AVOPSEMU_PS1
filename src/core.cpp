@@ -35,6 +35,36 @@ static void store_le32(uint8_t* data,uint32_t value){
 // Main RAM reads take 7 clocks including issue; Cpu::step already charges the issue clock.
 static unsigned main_ram_read_wait_cycles(uint32_t a) { return physical(a)<0x800000?6:0; }
 static bool timer_address(uint32_t a){a=physical(a);return a>=0x1f801100&&a<0x1f801130&&((a&15)==0||(a&15)==4||(a&15)==8);}
+// CPU loads that only look at device state: nothing is popped, cleared, acknowledged or advanced, and nothing that
+// Bus::devices_quiet()/quiet_span() depend on changes. Cpu::run uses this to keep a deferral phase going across such
+// a load (the owed ticks are still paid first, so the value read is exact). 'p' is the physical address of a naturally
+// aligned access of 'width' bytes. Everything not listed is treated as having side effects.
+//  - I_STAT/I_MASK (boot_io_read), GPUSTAT (gpu.status): plain latches.
+//  - timer counter and target (Timer::read reg 0 and 8). The mode register is excluded: reading it clears bits 11/12.
+//  - SPU registers (Spu::read is const; it may throw, which changes no state).
+//  - CD index/status register as a byte: Cdrom::read(0). Wider reads also touch the response FIFO and are excluded.
+// Excluded on purpose: SIO data (pops the RX FIFO), GPUREAD/MDEC data (pop), CD ports 1-3, DMA, memory control.
+static inline bool pure_mmio_read(uint32_t p,unsigned width){
+    if(p>=0x1f801070&&p<0x1f801078)return true;
+    if(p>=0x1f801814&&p<0x1f801818)return true;
+    if(p>=0x1f801100&&p<0x1f801130){const unsigned reg=p&15;return (width==2||width==4)&&(reg==0||reg==8);}
+    if(p>=0x1f801c00&&p<0x1f801e80)return true;
+    if(p==0x1f801800)return width==1;
+    return false;
+}
+// 'op' is a load opcode (LB/LH/LWL/LW/LBU/LHU/LWR/LWC2); misaligned LH/LHU/LW/LWC2 raise an address error without
+// touching the bus, so they are reported as not pure and simply take the existing synchronising path.
+static inline bool pure_mmio_load(unsigned op,uint32_t address){
+    unsigned width=0;
+    switch(op){
+    case 32:case 36:width=1;break;
+    case 33:case 37:if(address&1)return false;width=2;break;
+    case 35:case 50:if(address&3)return false;width=4;break;
+    case 34:case 38:address&=~3u;width=4;break;   // LWL/LWR read the containing aligned word
+    default:return false;
+    }
+    return pure_mmio_read(physical(address),width);
+}
 void Bus::sample_irq_lines(){
  uint16_t lines=(gpu.status&(1u<<24))?2:0;
  if(cd.irq())lines|=4;
@@ -166,6 +196,18 @@ void Bus::tick_timers_batch(unsigned count){
   }
  }
 }
+void Bus::advance_quiet_known(unsigned count){
+ // Precondition: devices_quiet() and count <= quiet_span at the first of these ticks (so no tick can set a flag, wrap a
+ // scanline, render an SPU sample or raise an IRQ). That is exactly the situation in which tick_timers_batch takes its
+ // bulk branch, and this is the same body. A single tick is the ordinary exact tick, as in tick_timers_batch.
+ if(count==0)return;
+ if(count==1){tick_impl<false>(nullptr);return;}
+ cd.clocks+=count;gpu.video_advance_quiet(count);
+ timers[0].advance_quiet(0,0,gpu.video_hblank,count);
+ timers[1].advance_quiet(1,0,gpu.video_vblank,count);
+ timers[2].advance_quiet(2,0,false,count);
+ spu.sample_clock+=count;sample_irq_lines();
+}
 
 uint8_t Bus::read8(uint32_t a) const {
     const uint32_t fast=physical(a);
@@ -289,6 +331,7 @@ void Cpu::reset(uint32_t entry) {
     if(profiling_active)profile_counters.clock_pair_overhead_ns=cpu_profile_clock_pair_overhead_ns();
     debug_break_pending=false;debug_break_reason=CpuDebugBreakReason::None;skip_pc_break_once=false;debug_break_pc=debug_break_opcode=debug_break_code=0;
     hi=lo=0;pc=entry;next_pc=entry+4;pending_reg=0;pending_value=0;delay_slot=false;branch_taken=false;
+    deferred_ticks=0;quiet_left=0;defer_exit=false;run_stats=RunStats{};
 }
 bool Cpu::configure_debug(const CpuDebugOptions& options,std::string& error){
     error.clear();
@@ -433,7 +476,7 @@ AVOPSEMU_COLD_NOINLINE void Cpu::raise_exception(uint32_t ip,uint32_t fetched_op
         if(code==10&&debug_options.break_on_reserved_instruction){debug_break_pending=true;debug_break_reason=CpuDebugBreakReason::ReservedInstruction;debug_break_pc=ip;debug_break_opcode=has_opcode?fetched_opcode:0;debug_break_code=code;}
         else if(debug_options.break_on_cpu_exception){debug_break_pending=true;debug_break_reason=CpuDebugBreakReason::CpuException;debug_break_pc=ip;debug_break_opcode=has_opcode?fetched_opcode:0;debug_break_code=code;}
     }
-template<bool Profile> void Cpu::step_impl() {
+template<bool Profile,bool Defer> void Cpu::step_impl() {
     struct WriterScope {Bus& b;~WriterScope(){b.writer_cpu=false;}} writer_scope{bus};
     bus.writer_cpu=false;
     const uint32_t ip=pc;
@@ -449,7 +492,24 @@ template<bool Profile> void Cpu::step_impl() {
     const bool profile_sample=Profile&&debug_options.profile_sample_interval&&(instructions%debug_options.profile_sample_interval==0);
     CpuProfileStepTimer sampled_step(profile_sample?&profile_counters:nullptr);
     if(profile_sample)profile_counters.sampled_steps++;
+    // Defer (Cpu::run only): a step owes its device ticks (deferred_ticks) until something can observe them. Anything that
+    // may touch a device (MMIO access, fetch outside RAM/BIOS) first calls sync_devices(), which pays the owed ticks, and
+    // the step then ticks exactly like the non-deferred path.
+    [[maybe_unused]] bool synced=false;
+    auto sync_devices=[&](){if constexpr(Defer){if(!synced){flush_deferred_ticks();synced=true;defer_exit=true;run_stats.syncs++;}}};
+    // Side-effect-free MMIO load (pure_mmio_load): pay the owed ticks so the value read is exact, but keep the phase going.
+    // Nothing the quiet span depends on changes, so quiet_left just shrinks by what was paid and the step ends like any
+    // plain step, owing its own tick. The ticks are within the span by the phase invariant; if they somehow were not,
+    // fall back to the ordinary synchronising path.
+    auto sync_pure=[&](){
+        if constexpr(Defer){
+            const unsigned count=deferred_ticks;
+            if(count<=quiet_left){deferred_ticks=0;quiet_left-=count;bus.advance_quiet_known(count);run_stats.pure_syncs++;}
+            else sync_devices();
+        }
+    };
     auto tick_devices=[&](){
+        if constexpr(Defer){if(!synced){deferred_ticks++;return;}}
         if(!profile_sample){bus.tick_timers();return;}
         profile_counters.device_tick_calls++;
         const auto start=CpuProfileClock::now();
@@ -498,6 +558,7 @@ template<bool Profile> void Cpu::step_impl() {
     }
     // Fetch RAM/BIOS directly after the architectural alignment/IRQ checks.
     // Other address regions retain the bus decoder and its explicit faults.
+    if constexpr(Defer){if(!(vector<0x800000||(vector>=0x1fc00000&&vector<0x1fc80000))){sync_devices();}}
     const auto fetch_start=profile_sample?CpuProfileClock::now():CpuProfileClock::time_point{};
     const uint32_t ins=vector<0x800000?load_le32(bus.ram.data()+(vector&0x1fffff)):
         vector>=0x1fc00000&&vector<0x1fc80000?load_le32(bus.bios.data()+vector-0x1fc00000):bus.read32(ip);
@@ -591,6 +652,17 @@ template<bool Profile> void Cpu::step_impl() {
     // KUc applies even to byte/unaligned transfers and isolated-cache stores.
     const bool memory_load=(op>=32&&op<=38)||op==50;
     const bool memory_store=(op>=40&&op<=43)||op==46||op==58;
+    if constexpr(Defer){
+        // Only RAM, scratchpad and BIOS reads are free of device side effects and device-clock reads. Stores near the
+        // watched RAM byte record cd.clocks in the write-watch diagnostic, so they synchronise too.
+        if(memory_load||memory_store){
+            const uint32_t p=physical(address);
+            const bool plain=p<0x800000||(p>=0x1f800000&&p<0x1f800400)||(memory_load&&p>=0x1fc00000&&p<0x1fc80000);
+            const uint32_t i=p&0x1fffff;
+            const bool watched=memory_store&&p<0x800000&&i+8>Bus::watched_byte&&i<Bus::watched_byte+8;
+            if(!plain||watched){if(memory_load&&!plain&&pure_mmio_load(op,address))sync_pure();else sync_devices();}
+        }
+    }
     const auto execute_start=profile_sample?CpuProfileClock::now():CpuProfileClock::time_point{};
     if((cop0[12]&2)&&(address&0x80000000u)&&(memory_load||memory_store)){
         // COP2 permission is checked before its memory address.
@@ -687,9 +759,54 @@ template<bool Profile> void Cpu::step_impl() {
     }
     }
     if(profile_sample){profile_counters.phase_timer_pairs++;const auto elapsed=cpu_profile_elapsed_ns(execute_start,profile_counters.clock_pair_overhead_ns);profile_counters.execute_ns+=elapsed;profile_counters.sampled_execute_ns[op]+=elapsed;}
-    r[0]=0;if(profile_sample){tick_devices();for(unsigned cycle=0;cycle<extra_cycles;cycle++)tick_devices();}else if(extra_cycles==0)bus.tick_impl<false>(nullptr);else bus.tick_timers_batch(1+extra_cycles);
+    r[0]=0;
+    if constexpr(Defer){if(!synced){deferred_ticks+=1+extra_cycles;return;}}
+    if(profile_sample){tick_devices();for(unsigned cycle=0;cycle<extra_cycles;cycle++)tick_devices();}else if(extra_cycles==0)bus.tick_impl<false>(nullptr);else bus.tick_timers_batch(1+extra_cycles);
 }
 void Cpu::step(){if(profiling_active)step_impl<true>();else step_impl<false>();}
+void Cpu::flush_deferred_ticks(){
+    if(!deferred_ticks)return;
+    const unsigned count=deferred_ticks;deferred_ticks=0;bus.tick_timers_batch(count);
+}
+// Cpu::run: the same machine as repeated step(), with the per-instruction device tick turned into "catch up when observed".
+// Invariant of a deferral phase: devices_quiet() held and deferred_ticks <= quiet_span at phase start, so no tick owed can
+// raise an IRQ, flag, scanline or SPU sample; the IRQ check at the top of each step therefore sees what it would have seen.
+// Only MMIO (or a fetch outside RAM/BIOS) can wake a device or read a device clock, and those first pay the owed ticks.
+uint64_t Cpu::run(uint64_t max_instructions){
+    uint64_t done=0;
+    if(!fast_run_enabled||profiling_active||debugger_tools_active){
+        while(done<max_instructions){step();done++;if(bios_system_error||debug_break_pending)break;}
+        return done;
+    }
+    // Longest step: one issue clock plus the main-RAM read wait states. Spans shorter than min_span are not worth a phase.
+    constexpr unsigned max_cost=1+6,min_span=32,span_limit=1u<<14,exact_run=8;
+    struct Unwind{Cpu& cpu;~Unwind(){if(cpu.deferred_ticks){try{cpu.flush_deferred_ticks();}catch(...){cpu.deferred_ticks=0;}}}} unwind{*this};
+    // The first instruction is exact: it synchronises IRQ line sampling with whatever the host changed since the last run.
+    if(max_instructions==0)return 0;
+    step_impl<false,false>();done++;run_stats.exact++;
+    while(done<max_instructions&&!bios_system_error&&!debug_break_pending){
+        const unsigned span=bus.devices_quiet()?bus.quiet_span(span_limit):0;
+        if(span<min_span){
+            for(unsigned i=0;i<exact_run&&done<max_instructions;i++){
+                step_impl<false,false>();done++;run_stats.exact++;
+                if(bios_system_error||debug_break_pending)return done;
+            }
+            continue;
+        }
+        // quiet_left: ticks that stay quiet from now, not counting deferred_ticks. A side-effect-free MMIO load pays the owed
+        // ticks (quiet_left shrinks) and the phase goes on; only other synchronising accesses end it.
+        quiet_left=span;
+        defer_exit=false;run_stats.phases++;
+        uint64_t phase=0;
+        while(done<max_instructions&&deferred_ticks+max_cost<=quiet_left){
+            step_impl<false,true>();done++;phase++;
+            if(bios_system_error||debug_break_pending||defer_exit)break;
+        }
+        run_stats.deferred+=phase;
+        flush_deferred_ticks();
+    }
+    return done;
+}
 std::string Cpu::failure_summary()const{
  std::ostringstream out;out<<"BIOS SystemError A0(40)";
  if(first_fault.valid)out<<" after CPU exception "<<std::dec<<first_fault.code<<" at 0x"<<std::hex<<first_fault.pc<<" opcode=0x"<<first_fault.opcode;

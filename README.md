@@ -1,263 +1,503 @@
-AVOPSEMU PS1 v67
-An Experimental Sony PlayStation 1 Emulator Written in C++17
-AVOPSEMU PS1 is an experimental Sony PlayStation 1 (PS1 / PSX) emulator written in C++17 for Windows x64. The project now provides two optional desktop frontends over the same PS1 emulation codebase:
-- Qt 6 Widgets — an additional Windows frontend, built as AVOPSEMU_Qt.exe when AVOPSEMU_QT=ON.
-The emulator focuses on software emulation of the original PlayStation hardware, including CPU execution, GPU rendering, CD-ROM processing, DMA transfers, SPU audio, SIO communication, timers, interrupts, and game compatibility. The project is experimental: hardware accuracy, game compatibility, and performance continue to evolve, and the project does not claim cycle-perfect emulation or full compatibility with every commercial game.
+# AVOPSEMU PS1 v51
 
-Formerly known as PSLab, the project evolved into AVOPSEMU PS1. The PlayStation 2 work was separated into the independent AVOPSEMU_PS2 project. This repository contains the PS1 project only and does not require or build the PS2 repository.
-Project Information	Details
-Project	AVOPSEMU PS1
-Current source snapshot	v65
-Platform	Windows x64
-Programming language	C++17
-Emulation core	Native C++ software emulator
-Frontends	Win32 / GDI and optional Qt 6 Widgets
-Build system	CMake / CMake Presets
-Main Windows executable	AVOPSEMU.exe
-Optional Qt executable	AVOPSEMU_Qt.exe
-License	MIT
+### An Experimental Sony PlayStation 1 Emulator Written in C++17
 
+**AVOPSEMU PS1** is an experimental Sony PlayStation 1 (PS1 / PSX) emulator developed in C++17, featuring a native Windows Win32 frontend for Visual Studio 2022.
 
-Highlights in v65
-- The repository now includes an optional Qt 6 Widgets frontend alongside the existing Win32/GDI frontend.
-- The Qt frontend uses the existing PS1 core, settings implementation, and game-library implementation; it is not a disconnected UI mock-up.
-- CPU, GPU video, CD-ROM, and frontend source updates from the v56–v65 development sequence are present in the repository.
-- The CD image reader includes a read-ahead cache for raw sectors. The v64 development note states that the modeled 75/150-sector-per-second rates were not changed.
-- The Qt v65 update reduces some frontend work performed while holding the machine lock and exposes additional lock-wait measurements. It does not claim a measured gameplay speedup.
-Development notes and their validation caveats are linked in Development Notes.
-FIFA Football 2005 — Historical Compatibility Milestone
-One of the project's earlier milestones was reaching the main menu and an in-game football match in FIFA Football 2005 for PlayStation 1.
+The project focuses on recreating the original PlayStation hardware environment through software emulation, with ongoing development in CPU execution, GPU rendering, CD-ROM processing, DMA transfers, SPU audio, SIO communication, hardware timing, and game compatibility.
 
-This is a historical test result from an earlier development stage. It demonstrates that the emulator progressed beyond BIOS-only execution for this title, but it is not a v65 performance benchmark or a claim of full-speed gameplay.
-Actual emulator screenshot
-<img width="1920" height="1080" alt="Screenshot (1357)" src="https://github.com/user-attachments/assets/a3fe9170-dac4-496b-8bff-7486a57cbe96" />
+Formerly known as **PSLab**, the project has evolved into AVOPSEMU PS1. The PlayStation 2 branch has been separated into an independent project named AVOPSEMU_PS2. This repository exclusively contains the PlayStation 1 emulator and does not build or link the PS2 project.
 
-Recorded compatibility status
-Test	Recorded result
-PlayStation BIOS initialization	Working in the recorded test
-FIFA 2005 boot process	Successful in the recorded test
-FIFA 2005 main menu	Reached
-Match loading	Completed
-In-game football match	Reached
-Graphics rendering	Working in the recorded test
-Full-game compatibility	Not confirmed
-Full-speed gameplay	Not established
+| Project Information | Details |
+|---|---|
+| Project | AVOPSEMU PS1 |
+| Version | v51 |
+| Platform | Windows |
+| Programming Language | C++17 |
+| Frontend | Win32 / GDI |
+| Development Environment | Visual Studio 2022 |
+| Build System | CMake |
+| Architecture | x64 |
+| Project Type | Experimental PlayStation Emulator |
 
+---
 
-Historical performance observations
-During the recorded test session:
+# 🎮 FIFA FOOTBALL 2005 – RUNNING ON AVOPSEMU PS1
+
+One of the most significant milestones in AVOPSEMU PS1 development is successfully booting and running **FIFA Football 2005 for Sony PlayStation 1**.
+
+AVOPSEMU PS1 has progressed beyond BIOS-only execution and demonstrated the ability to load a commercial PlayStation game, reach its main menu, and successfully enter an actual football match.
+
+This achievement represents an important step forward in the development of an independently developed PS1 emulator.
+
+## FIFA Football 2005 – Actual Emulator Screenshot
+
+<img width="1915" height="974" alt="image" src="https://github.com/user-attachments/assets/a90992ab-ee34-46b1-92cf-8ef6fc295e4f" />
+
+*An actual screenshot captured directly from AVOPSEMU PS1.*
+
+## FIFA 2005 Compatibility Status
+
+| Test | Status |
+|---|---|
+| PlayStation BIOS initialization | Working |
+| FIFA 2005 boot process | Successful |
+| FIFA 2005 main menu | Reached |
+| Match loading | Completed |
+| In-game football match | Reached |
+| Graphics rendering | Working |
+| Performance optimization | In progress |
+| Full game compatibility | Not yet confirmed |
+
+### Performance and Known Limitations
+
+FIFA Football 2005 is currently a demanding test case for AVOPSEMU PS1.
+
+During the recorded test:
+
 - Reaching the FIFA 2005 main menu took approximately 19 minutes.
 - Loading an actual football match took approximately 67 minutes.
-- CPU performance fluctuated during loading.
-- Video timing and frame submission still required investigation.
-These timings describe that historical test environment only. They must not be interpreted as v65 measurements or as a prediction of performance on another computer.
-Project Goals
-The long-term goals of AVOPSEMU PS1 are to:
-- Improve PlayStation 1 hardware-behavior accuracy.
-- Improve CPU execution performance without changing device timing accidentally.
-- Optimize software GPU rendering and VRAM operations.
-- Improve CD-ROM command handling, sector reading, and FIFO behavior.
-- Preserve correct DMA transfer ordering and synchronization.
-- Improve SPU audio generation, buffering, and host playback.
-- Expand commercial-game and homebrew compatibility.
-- Improve frontend usability and diagnostics.
-- Keep performance claims tied to reproducible measurements and clearly identified workloads.
-Core Emulation Systems
-CPU — MIPS R3000A
-The CPU subsystem implements the PlayStation's MIPS R3000A execution environment. Development areas include:
-- Instruction fetch, decode, and execution.
-- CPU registers and memory access.
-- COP0 system control, exceptions, and interrupts.
-- CPU debug registers, breakpoints, and diagnostic tracing.
-- Profiling of CPU execution and device-tick overhead.
-- Fast paths for selected RAM and scratchpad accesses.
-GPU — Graphics Processing
-The GPU subsystem processes GP0/GP1 commands and renders the PlayStation framebuffer using a software-rendering path.
+- CPU performance fluctuated during the loading process.
+- Video timing and frame submission performance still require investigation.
+
+These results show that reaching an actual match is possible, but performance remains a major development challenge.
+
+The current focus is investigating CPU execution overhead, CD-ROM data processing, DMA transfers, audio synchronization, GPU rendering, and frontend performance.
+
+**This is a compatibility milestone, not a claim of full-speed gameplay or perfect emulation.**
+
+---
+
+# Project Goals
+
+AVOPSEMU PS1 is being developed with the following long-term objectives:
+
+- Improve PlayStation 1 hardware emulation accuracy.
+- Increase CPU emulation performance.
+- Optimize GPU rendering and VRAM operations.
+- Improve CD-ROM command and sector processing.
+- Investigate DMA transfer behavior and synchronization.
+- Improve SPU audio playback and timing.
+- Expand commercial game compatibility.
+- Improve Windows frontend performance and usability.
+- Maintain reliable diagnostics and reproducible testing.
+
+# Core Emulation Systems
+
+## CPU – MIPS R3000A
+
+The CPU subsystem implements the PlayStation's MIPS R3000A instruction execution environment.
 
 Development areas include:
-- Polygon, rectangle, and line processing.
-- Texture and CLUT handling.
+
+- Instruction fetching, decoding, and execution.
+- CPU register and memory operations.
+- COP0 system control.
+- Exception and interrupt handling.
+- Debug registers and breakpoints.
+- CPU performance profiling and optimization.
+
+## GPU – Graphics Processing
+
+The GPU subsystem processes PlayStation graphics commands and renders the console's framebuffer.
+
+Development areas include:
+
+- GP0 and GP1 command processing.
+- Polygon and rectangle rendering.
+- Texture and CLUT operations.
 - Gouraud shading.
-- VRAM access and framebuffer presentation.
-- Video timing, scanlines, HBlank, and VBlank behavior.
-- Rendering and display-submission performance.
-The v57 development note describes arithmetic and early-exit changes in Gpu::tick_video(). It explicitly does not provide a measured game-FPS improvement.
-CD-ROM and Disc Images
-The CD-ROM subsystem handles disc commands, sector data, FIFO behavior, and interrupt signaling.
+- VRAM access and framebuffer handling.
+- Rendering performance optimization.
 
-The repository includes support for CUE/BIN and ISO disc-image workflows. For multi-track BIN/CUE images, select the .cue file and keep the referenced BIN files together with their expected filenames.
+## CD-ROM
 
-The v64 development note records a 32-sector read-ahead cache in the disc-image reader. It states that the modeled 75/150-sector-per-second rates were not changed.
-DMA — Direct Memory Access
-The DMA subsystem handles transfers between system memory and PlayStation devices, including:
-- DMA channel control and synchronization.
+The CD-ROM subsystem handles disc commands and sector data processing.
+
+Development areas include:
+
+- CD-ROM command execution.
+- Sector reading.
+- Data FIFO management.
+- Disc image support.
+- CD-ROM interrupt handling.
+- Integration with DMA transfers.
+
+## DMA – Direct Memory Access
+
+The DMA subsystem handles data transfers between system memory and PlayStation hardware devices.
+
+Development areas include:
+
+- DMA channel management.
+- Transfer synchronization.
 - CD-ROM data transfers.
-- GPU transfers.
-- Transfer diagnostics and compatibility tests.
-SPU — Sound Processing Unit
-The SPU subsystem handles PlayStation audio generation and host playback, including:
-- Voice processing and PCM generation.
-- Audio buffering and playback synchronization.
-- Reverb and interpolation-related processing.
-- Windows audio output integration.
-- Audio resampling and time-stretching components.
-SIO — Serial Input / Output
-The SIO subsystem provides digital controller communication, including serial transfer behavior, RX FIFO handling, ACK behavior, and interrupt signaling.
+- GPU data transfers.
+- Memory access diagnostics.
 
-The current frontends provide keyboard-based digital-pad input. Analog input and controller vibration are not implemented.
-Timers, Interrupts, and Hardware Timing
-The emulator models the three PlayStation timers and their interactions with GPU timing sources, blanking signals, and interrupts. Timing-sensitive changes are treated separately from host UI work; a frontend optimization is not intended to silently change emulated hardware timing.
-Diagnostics and Performance Counters
-The project includes CPU diagnostic output, instruction-trace export, event logging, breakpoints, profiling counters, and Windows crash-diagnostic support. Available counters depend on the frontend and the active debug settings.
-Windows Frontend — Win32 / GDI
-The original native Windows frontend remains available and is built as AVOPSEMU.exe. Its internal CMake target is pslab for build compatibility.
+## SPU – Sound Processing Unit
 
-Main features include:
-- Settings Center and Game Library.
-- 4:3 game display and window-size controls.
+The SPU subsystem handles PlayStation audio processing and playback.
+
+Development areas include:
+
+- Voice processing.
+- PCM audio generation.
+- Audio buffering.
+- Playback synchronization.
+- WSOLA-based audio processing.
+- Windows audio backend integration.
+
+## SIO – Serial Input/Output
+
+The SIO subsystem provides serial communication and controller protocol handling.
+
+Current functionality includes:
+
+- Digital controller communication.
+- Serial data transmission.
+- RX FIFO handling.
+- ACK and interrupt behavior.
+- Keyboard-based controller input.
+
+---
+
+# v51 Core Update
+
+### CPU Improvements
+
+- Completed COP0 TAR handling.
+- Implemented CAUSE.BT behavior.
+- Added DCIC mask handling.
+- Implemented BPC/BPCM breakpoints with a dedicated debug vector.
+- Reduced redundant interrupt sampling when device state has not changed.
+
+### GPU Improvements
+
+- Reduced repeated texture and CLUT address calculations in large sprites.
+- Preserved direct VRAM reads to maintain correct ordering when textures and framebuffer regions overlap.
+
+### Audio Improvements
+
+- Optimized WSOLA overlap search using cumulative energy calculations.
+- Preserved PCM samples and SPU timing behavior.
+
+### Performance and Validation
+
+Detailed development information is available in:
+
+- `PS1_PERFORMANCE_CPU_UPDATE_V51.md`
+- `BENCHMARK_V51.txt`
+- `VALIDATION_V51.txt`
+
+The PS2 v50 branch remains unchanged.
+
+Real-game FPS and Windows audio device quality have not yet been fully validated for this release.
+
+---
+
+# Windows Frontend
+
+AVOPSEMU PS1 includes a native Windows Win32/GDI frontend.
+
+### Main Features
+
+- Settings Center.
+- Game Library.
+- 4:3 game display area.
 - Dark, Light, and AMOLED themes.
-- Accent-color and font-size settings.
-- Toolbar and status-bar visibility settings.
-- FPS/performance HUD.
-- Sidebar and existing debugger visibility controls.
-- Keyboard mapping and controller-input presets.
-- Audio mute and frame-pacing options.
+- Accent color and font settings.
+- Toolbar and status bar configuration.
+- FPS HUD.
+- Sidebar and debugger visibility settings.
+- Window size configuration.
+- Keyboard mapping.
+- Audio mute controls.
+- Frame pacing configuration.
 - BIOS path configuration.
-Win32 keyboard shortcuts
-Key	Function
-F5	Run / Pause
-F9	Toggle the existing debugger
-F11	Toggle theater mode
 
+### Keyboard Shortcuts
 
-Win32 settings and game library
-Settings are stored under:
-%LOCALAPPDATA%\AVOPSEMU\settings.ini
-The game library is stored under:
-%LOCALAPPDATA%\AVOPSEMU\library.tsv
-The library supports importing CUE, BIN, and ISO images, searching and sorting entries, reading SYSTEM.CNF metadata, displaying PNG/JPEG/BMP covers, mounting discs, and starting a game session. Per-game host overrides are limited to the options implemented by the frontend, including speed limiting and mute.
+| Key | Function |
+|---|---|
+| F5 | Run / Pause |
+| F9 | Toggle existing debugger |
+| F11 | Toggle theater mode |
 
-Playtime is recorded for a game-disc session while the Runner is running. BIOS-only execution and direct homebrew EXE execution are not counted as game-library play sessions.
-Win32 frontend limitations
-The following features are not implemented as complete frontend features:
-- Physical gamepad and analog-controller support.
+### Settings Storage
+
+Settings are stored in:
+
+`%LOCALAPPDATA%\AVOPSEMU\settings.ini`
+
+The settings system includes schema validation and migration from older keyboard configurations.
+
+### Game Library
+
+The Game Library stores its data in:
+
+`%LOCALAPPDATA%\AVOPSEMU\library.tsv`
+
+Supported functionality includes:
+
+- Importing CUE, BIN, and ISO disc images.
+- Searching and sorting games.
+- Reading `SYSTEM.CNF` metadata.
+- Loading PNG, JPEG, and BMP covers.
+- Mounting discs.
+- Booting games.
+- Modeled per-game host settings limited to 1x and mute.
+
+Playtime is recorded per session and only accumulates when a game disc has booted and the Runner is actually running.
+
+BIOS-only execution and homebrew EXE execution are not counted as game sessions.
+
+### Frontend Limitations
+
+The following features have not been implemented:
+
+- Gamepad and analog controller support.
 - Controller vibration.
 - Per-game controller profiles.
-- A complete dockable debugger studio.
+- Dockable debugger panels.
+- Animation and language settings.
+- Full debugger studio functionality.
 - Memory hex editor.
+- Execution trace viewer.
 - GPU command monitor.
-The project does not label these unfinished features as working options.
-Qt Frontend — Qt 6 Widgets
-The repository includes an additional Qt 6 Widgets frontend in qt/main.cpp. It is an alternative Windows desktop frontend that links to the existing ps1_core and avopsemu_frontend libraries. The original Win32/GDI frontend remains in the project and is not replaced by Qt.
 
-The Qt executable is named AVOPSEMU_Qt.exe. Its CMake target is avopsemu_qt. Qt support is optional and is disabled by default; enable it with -DAVOPSEMU_QT=ON on Windows.
-Qt interface screenshot
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/e0ec181c-4d58-4c9a-804b-eb8d5dbb50cc" />
+The CPU, GPU, CD-ROM, Audio, and Timing settings pages display actual implemented capabilities. Unsupported features are not presented as functional options.
 
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/820adf2a-b71e-49d7-8e07-e20e9fb2db21" />
+The Windows GUI executable is named **AVOPSEMU.exe**. The internal CMake target remains `pslab` for build configuration compatibility.
 
+---
 
--->Qt frontend features present in the source
-Game Library
-- Import CUE, BIN, and ISO disc images.
-- Search and sort the game list.
-- Display available game metadata and cover images.
-- Remove an entry without deleting the original disc image.
-- Select a BIOS image and check that it is 512 KiB.
-- Set a cover image for a library entry.
-- Configure the implemented per-game host options, including speed limiting and mute.
-Emulation window
-- The library window and game-display window are separate.
-- Start a selected disc after a valid BIOS is configured.
-- Start the BIOS without a disc.
-- Load a PS1 homebrew EXE directly.
-- Pause, resume, reset, stop, and switch the display window to fullscreen.
-- Display optional on-screen performance information.
-Settings
-The Qt frontend uses the existing preferences implementation and stores settings in the same per-user AVOPSEMU settings location. Available settings include:
-- Dark, Light, and AMOLED themes.
-- Accent color and font size.
-- Toolbar, status bar, library, and debugger visibility.
-- On-screen performance information.
-- Speed limiting, mute, display stretching, and fullscreen preference.
-- Keyboard mapping presets.
-- CPU profiler and instruction-trace settings.
-- Reserved-instruction and CPU-exception break options.
-- PC breakpoint and diagnostic logging settings.
-The Qt frontend uses the same game-library data file:
-%LOCALAPPDATA%\AVOPSEMU\settings.ini
-%LOCALAPPDATA%\AVOPSEMU\library.tsv
-Performance and debugger pages
-The Qt source provides a performance dashboard with modeled VBlank rate, MIPS, frame-submission timing, CPU usage indicators, GPU counters, memory capacities, audio state, CD-ROM state, DMA registers, timer/interrupt state, and profiler counters where enabled.
+# Modern UI – WinUI 3
 
-The debugger page provides diagnostic text, instruction-trace export, event-log output, breakpoint access through settings, log saving, and VRAM image export. It is not a complete debugger studio and does not include a memory hex editor or a full GPU command viewer.
-Qt keyboard shortcuts
-Key	Function
-F5	Resume
-F6	Pause
-F11	Toggle fullscreen
-Esc	Exit fullscreen
+The project also contains an independent WinUI 3/C++/WinRT desktop application.
 
+Project location:
 
-The game window also includes toolbar actions for reset, stop, and short Start/Cross input tests.
-Qt frontend scope and limitations
-- The Qt frontend is Windows-specific in the current CMake configuration.
-- It uses keyboard-based digital-pad input; physical gamepad, analog controls, and vibration are not implemented.
-- A performance dashboard reports emulator and host measurements; those values are not equivalent to the monitor's physical refresh rate.
-- The existence of a dashboard or debugger page does not imply that every advanced debugging tool is implemented.
-BIOS, Disc Images, and Legal Notes
-AVOPSEMU PS1 does not distribute PlayStation BIOS files or commercial game images. Users must provide their own legally obtained files.
+`modern_ui/AVOPSEMU.ModernUI.vcxproj`
 
-A PlayStation BIOS image is required for the normal BIOS initialization flow used by commercial games. The frontends validate the BIOS file expected by this project as 512 KiB. Direct homebrew EXE execution is a separate development workflow and does not replace the BIOS initialization process required by commercial games.
+The Modern UI application does not replace the Win32/GDI frontend and does not link against the emulator core.
 
-For multi-track BIN/CUE discs, select the .cue file and keep all BIN files referenced by the cue sheet in the same directory with their expected filenames.
-Default Keyboard Mapping
-The common digital-pad mapping is:
-Keyboard	PlayStation Controller
-Arrow Keys	D-Pad
-Z	Cross
-X	Circle
-A	Square
-S	Triangle
-Enter	Start
-Shift	Select
-Q	L1
-W	R1
-E	L2
-R	R2
+### Current Interface
 
+- Dashboard.
+- Game Library.
+- Game Details.
+- Settings.
+- About.
 
-The frontends provide keyboard mapping presets, including a WASD-based layout. Click or activate the game window before sending keyboard input. Only digital-pad input is currently supported; analog controls and vibration are not implemented.
-Development Notes and Validation
-The repository contains development notes from several version milestones. Their validation status is specific to the time and environment recorded in each file. A source change, a successful compile, a passing unit test, and verified commercial-game compatibility are different levels of evidence and should not be treated as interchangeable.
-Milestone	Source-area summary	Reference
-v51	CPU, GPU, and WSOLA improvements from the earlier release	[PS1_PERFORMANCE_CPU_UPDATE_V51.md](PS1_PERFORMANCE_CPU_UPDATE_V51.md), [BENCHMARK_V51.txt](BENCHMARK_V51.txt), [VALIDATION_V51.txt](VALIDATION_V51.txt)
-v56	CPU interrupt/REGIMM handling and selected memory/tick fast paths	[CPU_FIX_V56.md](CPU_FIX_V56.md)
-v57	GPU video-tick arithmetic and early-exit changes; the note does not claim a measured game-FPS improvement	[GPU_VIDEO_V57.md](GPU_VIDEO_V57.md)
-v58–v63	Qt Widgets frontend development: library, separate emulation window, performance page, settings, and BIOS-only start	[QT_UI_V58.md](QT_UI_V58.md), [QT_UI_V60.md](QT_UI_V60.md)
-v62	Optional GCC/MinGW profile-guided optimization configuration	[CPU_STEP_V62.md](CPU_STEP_V62.md)
-v64	32-sector read-ahead cache in the disc-image reader	[CDROM_V64.md](CDROM_V64.md)
-v65	Qt frontend lock-scope and lock-wait instrumentation changes	[LOCK_V65.md](LOCK_V65.md)
+The library reads the existing `library.tsv` data and supports searching, filtering, sorting, metadata viewing, and cover display.
 
+### Prototype Limitations
 
-Benchmark interpretation
-- The v51 benchmark file describes synthetic CPU, GPU, and audio workloads. Its results are not real-game FPS measurements.
-- The v62 note records an experimental Linux synthetic PGO result. It was trained on the same synthetic benchmark workload and must not be presented as a general game-performance improvement.
-- The v57 and v65 notes do not provide a measured game-performance gain.
-- No performance number in this README should be interpreted as proof of full-speed gameplay.
-Compatibility and test status
-The repository retains earlier BIOS, Game Library, FIFA 2005, GTA 2 library, and automated-test records. Those are historical records tied to their original test environment and version. In particular, an earlier GTA 2 library test confirmed import, metadata extraction, and disc mounting; it did not prove GTA 2 gameplay compatibility.
+The following features are not connected to the emulator core:
 
-This README does not claim a new aggregate v65 CTest pass count or full commercial-game compatibility matrix. Check the versioned validation files and the current build/test output when reporting a specific test result.
-Crash Diagnostics and Windows Capture
-Windows session logs and diagnostic files are stored under:
-%LOCALAPPDATA%\AVOPSEMU\Logs
-Known log names include session.log, crash.log, and capture.log. Diagnostic records may include the exception code, fault address, loaded-module information, thread ID, executable SHA-256, host instruction pointer, and last known emulated CPU PC/opcode. A complete call stack generally requires a Windows Error Reporting or ProcDump memory dump.
+- Game execution.
+- Disc mounting and booting.
+- Live FPS and runtime status.
+- Play history.
+- Core configuration.
 
-The Win32 frontend's automatic capture function, where available, can save diagnostic logs, raw VRAM, a VRAM image, and a framebuffer image under:
-%LOCALAPPDATA%\AVOPSEMU\Captures
-Windows Error Reporting LocalDumps
-To enable LocalDumps specifically for AVOPSEMU.exe, run PowerShell as Administrator:
+These capabilities are explicitly marked as Prototype or Not Connected rather than displaying simulated emulator states.
+
+Build independently using:
+
+`modern_ui/AVOPSEMU.ModernUI.vcxproj`
+
+Configuration: `Release | x64`.
+
+---
+
+# Project Separation – AVOPSEMU_PS2
+
+Starting with the v46 project separation, AVOPSEMU PS1 became an independent repository.
+
+The PlayStation 2 source code, tests, ELF demos, and PS2 documentation were moved into the separate AVOPSEMU_PS2 project.
+
+The PS2 core was preserved independently.
+
+There is no required parent CMake project, and the PS1 and PS2 project directories do not need to be placed next to each other.
+
+**This repository is exclusively for AVOPSEMU PS1.**
+
+---
+
+# Build and Run
+
+### Requirements
+
+1. Visual Studio 2022 or newer.
+2. Desktop development with C++ workload.
+3. C++ CMake tools for Windows.
+4. Windows SDK.
+
+### Build Instructions
+
+1. Extract the AVOPSEMU_PS1 repository.
+2. Open the folder containing `CMakeLists.txt` using Visual Studio.
+3. Select the `windows-release` preset.
+4. Select `AVOPSEMU.exe` as the startup item. The internal CMake target is `pslab`.
+5. Build and run using Ctrl+F5.
+6. Load a PlayStation 1 BIOS through Settings Center → BIOS or File → Load BIOS.
+7. Open Game Library and import a CUE, BIN, or ISO disc image.
+8. Select Mount Disc or Boot / Run.
+
+For multi-track BIN/CUE images, select the `.cue` file and keep all referenced BIN files in the same directory with their expected filenames.
+
+### BIOS and Game Files
+
+AVOPSEMU PS1 does not distribute PlayStation BIOS files or commercial game images.
+
+Users must provide their own legally obtained files.
+
+A PlayStation BIOS image is required for the normal BIOS initialization process used by commercial games.
+
+Direct homebrew EXE execution does not replace the BIOS initialization process required by commercial games.
+
+---
+
+# Default Controller Mapping
+
+| Keyboard | PlayStation Controller |
+|---|---|
+| Arrow Keys | D-Pad |
+| Z | Cross |
+| X | Circle |
+| A | Square |
+| S | Triangle |
+| Enter | Start |
+| Shift | Select |
+| Q | L1 |
+| W | R1 |
+| E | L2 |
+| R | R2 |
+
+Click the game window before playing.
+
+The Display menu includes a WASD preset and options to test holding Cross or Start for one second.
+
+Alt+Tab releases keyboard input.
+
+Only digital pad input is currently supported. Analog controls and vibration have not been implemented.
+
+---
+
+# Development Status and Validation
+
+### Release v51
+
+The v51 release includes CPU, GPU, and WSOLA improvements based on the v46 project foundation.
+
+Historical benchmarks and validation information are available in:
+
+- `PS1_PERFORMANCE_CPU_UPDATE_V51.md`
+- `BENCHMARK_V51.txt`
+- `VALIDATION_V51.txt`
+
+Benchmark results should not be interpreted as real-game FPS measurements.
+
+### Windows Release Validation
+
+The Windows Release build has been built and executed through the GUI.
+
+A user-provided SCPH-1001 BIOS was loaded and validated for its expected file size. The emulator successfully progressed to the BIOS Main Menu, and keyboard input was delivered while the BIOS was running.
+
+### Game Library Validation
+
+The Game Library was tested with a GTA 2 CUE image.
+
+The following operations were verified:
+
+- Importing the disc image.
+- Saving the game library entry.
+- Detecting `SLUS_007.89` and USA metadata from `SYSTEM.CNF`.
+- Mounting the disc successfully.
+
+This test does not establish verified GTA 2 gameplay compatibility.
+
+### Automated Tests
+
+The latest recorded full Windows Release CTest result:
+
+**51 / 54 tests passed.**
+
+Three tests failed during temporary-directory cleanup:
+
+- `cdda_tests`
+- `disc_tests`
+- `xa_audio_tests`
+
+The failures occurred when `std::filesystem::remove_all` attempted to remove temporary files that were still held open by a process.
+
+The same cleanup issue had appeared in an earlier baseline run.
+
+`frontend_preferences_tests` and `frontend_library_tests` both passed.
+
+### Performance Metrics
+
+The frontend displays two different timing indicators:
+
+- **Hz:** Modeled VBlank frequency.
+- **FPS GDI:** Frame submission rate to the GDI rendering path.
+
+Neither should be interpreted as the physical refresh rate of the monitor.
+
+---
+
+# Crash Diagnostics and Windows Capture
+
+Session logs, crash logs, and diagnostic captures are stored in:
+
+`%LOCALAPPDATA%\AVOPSEMU\Logs`
+
+Important files include:
+
+- `session.log`
+- `crash.log`
+- `capture.log`
+
+The crash handler records a fixed diagnostic entry, flushes it, and forwards the exception to Windows.
+
+Diagnostic information can include:
+
+- Exception code.
+- Fault address.
+- Loaded module information.
+- Thread ID.
+- Executable SHA-256.
+- Host instruction pointer.
+- Last known emulated CPU PC and MIPS opcode.
+
+A complete call stack requires a WER or ProcDump memory dump.
+
+### Automatic Capture
+
+Use:
+
+**File → Automatic Capture to AppData**
+
+The application saves:
+
+- Diagnostic logs.
+- Raw VRAM.
+- VRAM image.
+- Framebuffer image.
+
+Files are stored in:
+
+`%LOCALAPPDATA%\AVOPSEMU\Captures`
+
+The application reports success only after checking file sizes and reading the saved contents.
+
+### Windows Error Reporting LocalDumps
+
+To enable LocalDumps specifically for `AVOPSEMU.exe`, run PowerShell as Administrator:
+
+```powershell
 $dumpDir = Join-Path $env:LOCALAPPDATA 'AVOPSEMU\Logs\Dumps'
 New-Item -ItemType Directory -Force -Path $dumpDir | Out-Null
 $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\AVOPSEMU.exe'
@@ -265,111 +505,83 @@ New-Item -Force -Path $key | Out-Null
 New-ItemProperty -Force -Path $key -Name DumpFolder -PropertyType ExpandString -Value $dumpDir | Out-Null
 New-ItemProperty -Force -Path $key -Name DumpCount -PropertyType DWord -Value 10 | Out-Null
 New-ItemProperty -Force -Path $key -Name DumpType -PropertyType DWord -Value 2 | Out-Null
-DumpType=2 requests a full user-mode dump. Dumps may contain BIOS data, game RAM, and session information. Protect the dump directory and do not publish dump files publicly.
+```
+
+`DumpType=2` creates a full user-mode dump. Dumps may contain BIOS data, game RAM, and session information. Protect the dump directory accordingly.
 
 To remove the configuration:
+
+```powershell
 Remove-Item -Recurse -Force $key
-Microsoft documentation: Collecting User-Mode Dumps.
-ProcDump
+```
+
+Microsoft documentation:
+
+https://learn.microsoft.com/en-us/windows/win32/wer/collecting-user-mode-dumps
+
+### ProcDump
+
 To monitor a Release execution with ProcDump from Sysinternals:
-$dumpDir = Join-Path $env:LOCALAPPDATA 'AVOPSEMU\Logs\Dumps'
+
+```powershell
 .\procdump64.exe -accepteula -e -ma -w AVOPSEMU.exe "$dumpDir"
-- -e captures unhandled exceptions.
-- -ma requests a full dump.
-- -w waits for the target process to start.
-Avoid configuring competing automatic-debugging mechanisms when WER LocalDumps collection is required. See Microsoft Sysinternals ProcDump.
-Build and Run
-Requirements — Win32 frontend
-- Windows x64.
-- Visual Studio 2022 with Desktop development with C++.
-- Windows SDK.
-- CMake and Ninja.
-- Git, if cloning the repository.
-The committed CMakePresets.json uses preset schema version 3, which requires CMake 3.21 or newer. The top-level CMakeLists.txt declares CMake 3.16 as the project minimum, but use CMake 3.21+ when invoking the committed presets.
-Get the source
-git clone https://github.com/nguyenthithinhbl88-code/AVOPSEMU_PS1.git
-cd AVOPSEMU_PS1
-Build the Win32 / GDI frontend with the Visual Studio 2022 generator
-Run these commands from a Visual Studio 2022 Developer PowerShell or a terminal where the MSVC x64 build tools are available:
-cmake -S . -B build-vs -G "Visual Studio 17 2022" -A x64
-cmake --build build-vs --config Release --target pslab
-.\build-vs\Release\AVOPSEMU.exe
-The internal target is pslab; the output executable is AVOPSEMU.exe.
-Build the Win32 / GDI frontend with the repository preset
-The windows-release preset uses the Ninja generator and configures a Release x64 build:
-cmake --preset windows-release
-cmake --build build/windows-release --target pslab --parallel
-The resulting executable is build/windows-release/AVOPSEMU.exe.
+```
 
-To open the project in Visual Studio, open the repository folder containing CMakeLists.txt, select the windows-release CMake preset, select the AVOPSEMU.exe startup item (target pslab), and run with Ctrl+F5.
-Run the automated test suite
-Build the test targets first, then run CTest. For the Visual Studio generator:
-cmake --build build-vs --config Release
-ctest --test-dir build-vs -C Release --output-on-failure
-For the Ninja preset:
-cmake --build build/windows-release --parallel
-ctest --test-dir build/windows-release --output-on-failure
-The test count depends on platform and configuration. Windows-only C API and frontend tests are not all available in non-Windows builds.
-Build the Qt 6 Widgets frontend with MinGW-w64 x64
-Qt is optional. The Qt target is enabled only when configuring a Windows build with AVOPSEMU_QT=ON.
-Install the matching Qt kit
-Install a Qt 6.x Desktop MinGW 64-bit kit and its matching MinGW-w64 compiler tools. The Qt and compiler kits must match: do not combine a Qt MSVC package with a MinGW compiler, or a Qt MinGW package with an MSVC compiler.
+- `-e`: Captures unhandled exceptions.
+- `-ma`: Requests a full dump.
+- `-w`: Waits for the target process to start.
 
-The v65 Qt build was recorded with Qt 6.12.1 MinGW 64-bit. For Qt 6.12, Qt's supported Windows x86_64 configurations include MSVC 2022 and MinGW-w64 15.1. See Qt for Windows — Supported Configurations.
-Configure and build
-Open a CMD or PowerShell session with the matching MinGW toolchain on PATH. Adjust the example Qt and MinGW directories to the paths installed on your computer:
-set "QT_ROOT=C:\Qt\6.12.1\mingw_64"
-set "PATH=C:\Qt\Tools\mingw1510_64\bin;%QT_ROOT%\bin;%PATH%"
+Avoid configuring competing automatic debugging mechanisms when WER LocalDumps collection is required.
 
-cmake -S . -B build-qt-mingw -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DAVOPSEMU_QT=ON -DCMAKE_PREFIX_PATH="%QT_ROOT%"
-cmake --build build-qt-mingw --target avopsemu_qt --parallel
-Replace the sample paths with the actual Qt kit and matching MinGW toolchain paths on your PC. If you use PowerShell, set environment variables with Env: Path and Env: Qt Root or run the commands from the Qt-provided MinGW environment.
+Additional documentation:
 
-The CMake target is avopsemu_qt; the executable is named AVOPSEMU_Qt.exe. The project CMake configuration invokes Qt's windeployqt after the Qt executable is built to copy the Qt runtime dependencies into the output directory. For more information, see Qt for Windows — Deployment.
-Qt Creator workflow
-Alternatively, open the repository's CMakeLists.txt in Qt Creator, select the matching Desktop Qt 6.x MinGW 64-bit kit, set the CMake cache variable AVOPSEMU_QT to ON, configure the project, and build the avopsemu_qt target.
-Note about the vs2026-qt preset
-The repository also contains a vs2026-qt preset. It selects the Visual Studio 18 2026 CMake generator and reads the Qt install prefix from QT_ROOT_DIR. This is a different toolchain from the MinGW instructions above. Do not select that preset when using a MinGW Qt kit; use a matching Visual Studio generator and MSVC-built Qt package only when that exact environment is installed and verified.
-Project Separation — AVOPSEMU_PS2
-AVOPSEMU PS1 became an independent repository after the v46 project separation. The PlayStation 2 source, tests, ELF demos, and PS2-specific documentation belong to the separate AVOPSEMU_PS2 project.
+- https://learn.microsoft.com/en-us/sysinternals/downloads/procdump
+- https://learn.microsoft.com/en-us/windows/win32/api/minidumpapiset/nf-minidumpapiset-minidumpwritedump
 
-This repository is exclusively for AVOPSEMU PS1. It does not require a parent CMake project, and the PS1 and PS2 directories do not need to be placed next to each other.
-Roadmap
-AVOPSEMU PS1 remains an experimental emulator project. Development priorities include:
-- Improving CPU execution correctness and performance.
-- Investigating CD-ROM command, FIFO, and sector-processing behavior.
-- Improving DMA transfer ordering and synchronization.
-- Improving audio playback and host buffering.
-- Optimizing GPU timing, rasterization, and frontend presentation.
+---
+
+# Roadmap
+
+AVOPSEMU PS1 is an ongoing emulator development project.
+
+Future development priorities include:
+
+- Improving CPU execution performance.
+- Investigating CD-ROM FIFO and sector processing.
+- Improving DMA transfer behavior and synchronization.
+- Investigating audio playback and host buffering.
+- Optimizing GPU and frontend rendering.
 - Expanding PlayStation game compatibility.
-- Improving diagnostics and reproducible automated validation.
-- Continuing frontend usability work while preserving the existing Win32 frontend.
-The project prioritizes measurable correctness and clearly documented limitations over unsupported feature claims.
-Project Resources
-- Repository: https://github.com/nguyenthithinhbl88-code/AVOPSEMU_PS1
-- Qt frontend source: [main.cpp](qt/main.cpp)
-- CMake configuration: [CMakeLists.txt](CMakeLists.txt)
-- CMake presets: [CMakePresets.json](CMakePresets.json)
-- Visual Studio guide: [OPEN_IN_VISUAL_STUDIO.md](OPEN_IN_VISUAL_STUDIO.md)
-- v51 performance notes: [PS1_PERFORMANCE_CPU_UPDATE_V51.md](PS1_PERFORMANCE_CPU_UPDATE_V51.md), [BENCHMARK_V51.txt](BENCHMARK_V51.txt)
-- v51 validation record: [VALIDATION_V51.txt](VALIDATION_V51.txt)
-- v56 CPU update: [CPU_FIX_V56.md](CPU_FIX_V56.md)
-- v57 GPU video update: [GPU_VIDEO_V57.md](GPU_VIDEO_V57.md)
-- v58 Qt UI update: [QT_UI_V58.md](QT_UI_V58.md)
-- v60 Qt UI update: [QT_UI_V60.md](QT_UI_V60.md)
-- v62 CPU/PGO note: [CPU_STEP_V62.md](CPU_STEP_V62.md)
-- v64 CD-ROM update: [CDROM_V64.md](CDROM_V64.md)
-- v65 Qt lock update: [LOCK_V65.md](LOCK_V65.md)
-External build references
-- Qt 6 — Getting Started with CMake
-- Qt 6 — Making Qt Available in CMake Projects
-- Qt 6.12 — Supported Windows Configurations
-- Qt 6.12 — Windows Deployment
-- CMake — Presets Version Reference
-License
-MIT License. See LICENSE.
-AVOPSEMU PS1 is an independent emulator development project focused on recreating classic PlayStation hardware through software engineering, compatibility research, performance analysis, and iterative frontend development.
+- Improving hardware timing accuracy.
+- Expanding diagnostics and automated validation.
+- Improving Windows frontend usability.
 
-From BIOS initialization to commercial-game experiments, AVOPSEMU PS1 continues to evolve.
+The project prioritizes measurable improvements and correctness over unsupported feature claims.
 
-Search keywords: AVOPSEMU, AVOPSEMU PS1, AVOPSEMU_PS1, PlayStation 1 Emulator, PS1 Emulator, PSX Emulator, Sony PlayStation Emulator, C++ PS1 Emulator, Windows PS1 Emulator, Qt PS1 Emulator, MIPS R3000A Emulator, PlayStation GPU, PlayStation CD-ROM, PlayStation SPU, Retro Gaming, Open Source Emulator.
+---
+
+# Project Resources
+
+- **Repository:** https://github.com/nguyenthithinhbl88-code/AVOPSEMU_PS1
+- **Source Code:** https://github.com/nguyenthithinhbl88-code/AVOPSEMU_PS1
+- **Performance Update:** `PS1_PERFORMANCE_CPU_UPDATE_V51.md`
+- **Benchmark Results:** `BENCHMARK_V51.txt`
+- **Validation Results:** `VALIDATION_V51.txt`
+- **Visual Studio Guide:** `OPEN_IN_VISUAL_STUDIO.md`
+- **Frontend Documentation:** `AVOPSEMU_UI_V45.md`
+
+## License
+
+MIT License.
+
+---
+
+# About AVOPSEMU
+
+AVOPSEMU is an independent emulator development project focused on recreating classic PlayStation hardware through software engineering, performance optimization, and compatibility research.
+
+**From BIOS initialization to commercial game execution — AVOPSEMU PS1 continues to evolve.**
+
+### Search Keywords
+
+AVOPSEMU, AVOPSEMU PS1, AVOPSEMU_PS1, PlayStation 1 Emulator, PlayStation Emulator, PS1 Emulator, PSX Emulator, Sony PlayStation Emulator, C++ PS1 Emulator, Windows PS1 Emulator, PlayStation 1 Emulation, PSX Emulation, FIFA Football 2005 PS1, FIFA 2005 Emulator, MIPS R3000A Emulator, PlayStation GPU, PlayStation CD-ROM, PlayStation SPU, Retro Gaming, Open Source Emulator, Experimental Emulator.

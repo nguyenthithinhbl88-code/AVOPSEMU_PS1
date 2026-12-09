@@ -7,6 +7,84 @@ int sx11(uint32_t word){const int n=word&2047;return n&1024?n-2048:n;}
 int64_t edge(const Gpu::Vertex& a,const Gpu::Vertex& b,const Gpu::Vertex& p){return int64_t(b.x-a.x)*(p.y-a.y)-int64_t(b.y-a.y)*(p.x-a.x);}
 bool inclusive(const Gpu::Vertex& a,const Gpu::Vertex& b){return b.y<a.y||(b.y==a.y&&b.x>a.x);}
 uint16_t opaque_rgb(uint32_t color){return uint16_t(((color>>3)&31)|((color>>6)&0x3e0)|((color>>9)&0x7c00));}
+// Texture-page / texture-window / CLUT constants hoisted once per primitive. sample() is the same arithmetic as
+// Gpu::texel() but still reads VRAM live for every texel (framebuffer/texture feedback and palette overlap stay exact).
+struct TexSampler {
+ const uint16_t* vram;bool blank;unsigned mx,my,wx,wy,base_x,base_y,depth,shift,palette_row,palette_x;
+ TexSampler(const Gpu& g,uint16_t clut):vram(g.vram.data()),blank((g.draw_mode&0x800)&&g.allow_texture_y512),
+  mx((g.texture_window&31)*8),my(((g.texture_window>>5)&31)*8),
+  wx((((g.texture_window>>10)&31)*8)&mx),wy((((g.texture_window>>15)&31)*8)&my),
+  base_x((g.draw_mode&15)*64),base_y(((g.draw_mode>>4)&1)*256),depth((g.draw_mode>>7)&3),
+  shift(depth==0?2u:depth==1?1u:0u),palette_row(((clut>>6)&511)*1024),palette_x((clut&63)*16){}
+ uint16_t sample(unsigned u,unsigned v)const{
+  if(blank)return 0;
+  u=((u&255)&~mx)|wx;v=((v&255)&~my)|wy;
+  uint16_t value=vram[((base_y+v)&511)*1024+((base_x+(u>>shift))&1023)];
+  if(depth<2){
+   const unsigned index=depth==0?(value>>((u&3)*4))&15:(value>>((u&1)*8))&255;
+   value=vram[palette_row+((palette_x+index)&1023)];
+  }
+  return value;
+ }
+};
+// Exact floor(n/area) for n>=0 stepped by a constant: q/r advance with adds only, so there is no per-pixel division.
+struct DivStep {
+ int64_t q=0,r=0,qs=0,rs=0;
+ void setup(int64_t step,int64_t area){qs=step/area;rs=step%area;if(rs<0){rs+=area;qs--;}}
+ void start(int64_t n,int64_t area){q=n/area;r=n%area;}
+ void next(int64_t area){q+=qs;r+=rs;if(r>=area){r-=area;q++;}}
+};
+// Restricts k in [lo,hi] to the values where row+step*k>=threshold (the inside test, solved instead of tested per pixel).
+bool clip_edge(int64_t row,int64_t step,int64_t threshold,int64_t& lo,int64_t& hi){
+ if(step==0)return row>=threshold;
+ if(step>0){const int64_t need=threshold-row;if(need>0)lo=std::max(lo,(need+step-1)/step);return true;}
+ const int64_t room=row-threshold;if(room<0)return false;
+ hi=std::min(hi,room/(-step));return true;
+}
+#ifndef AVOPSEMU_TEXTURED_TRIANGLE_REFERENCE
+void render_textured_triangle(Gpu& gpu,Gpu::Vertex a,Gpu::Vertex b,Gpu::Vertex c,int64_t area,int x0,int x1,int y0,int y1,uint16_t clut,bool flat,bool raw,bool semi,bool dither){
+ if(x0>x1||y0>y1)return;
+ const bool i0=inclusive(b,c),i1=inclusive(c,a),i2=inclusive(a,b);
+ const int64_t t0=i0?0:1,t1=i1?0:1,t2=i2?0:1; // w==0 counts as inside only on an inclusive edge
+ const Gpu::Vertex origin{x0,y0,0,0,0};
+ auto row0=edge(b,c,origin),row1=edge(c,a,origin),row2=edge(a,b,origin);
+ const int64_t step0_x=b.y-c.y,step1_x=c.y-a.y,step2_x=a.y-b.y;
+ const int64_t step0_y=c.x-b.x,step1_y=a.x-c.x,step2_y=b.x-a.x;
+ const bool flat_u=a.u==b.u&&a.u==c.u,flat_v=a.v==b.v&&a.v==c.v;
+ const TexSampler tex(gpu,clut);
+ DivStep us,vs,cs[3];
+ if(!flat_u)us.setup(step0_x*a.u+step1_x*b.u+step2_x*c.u,area);
+ if(!flat_v)vs.setup(step0_x*a.v+step1_x*b.v+step2_x*c.v,area);
+ const int64_t ca[3]={a.color&255,(a.color>>8)&255,(a.color>>16)&255};
+ const int64_t cb[3]={b.color&255,(b.color>>8)&255,(b.color>>16)&255};
+ const int64_t cc[3]={c.color&255,(c.color>>8)&255,(c.color>>16)&255};
+ if(!flat)for(unsigned ch=0;ch<3;ch++)cs[ch].setup(step0_x*ca[ch]+step1_x*cb[ch]+step2_x*cc[ch],area);
+ const int64_t width=x1-x0;
+ for(int y=y0;y<=y1;y++,row0+=step0_y,row1+=step1_y,row2+=step2_y){
+  int64_t lo=0,hi=width;
+  if(!clip_edge(row0,step0_x,t0,lo,hi)||!clip_edge(row1,step1_x,t1,lo,hi)||!clip_edge(row2,step2_x,t2,lo,hi)||lo>hi)continue;
+  const int64_t w0=row0+step0_x*lo,w1=row1+step1_x*lo,w2=row2+step2_x*lo;
+  if(!flat_u)us.start(w0*a.u+w1*b.u+w2*c.u,area);
+  if(!flat_v)vs.start(w0*a.v+w1*b.v+w2*c.v,area);
+  if(!flat)for(unsigned ch=0;ch<3;ch++)cs[ch].start(w0*ca[ch]+w1*cb[ch]+w2*cc[ch],area);
+  const int first=x0+int(lo),last=x0+int(hi);
+  for(int x=first;x<=last;x++){
+   const unsigned u=flat_u?unsigned(a.u):unsigned(us.q);
+   const unsigned v=flat_v?unsigned(a.v):unsigned(vs.q);
+   const uint16_t sample=tex.sample(u,v);
+   if(raw&&!semi){if(sample)gpu.pixel(unsigned(y*1024+x),sample);}
+   else{
+    const uint32_t color=flat?a.color:(uint32_t(cs[0].q)|(uint32_t(cs[1].q)<<8)|(uint32_t(cs[2].q)<<16));
+    gpu.fragment(x,y,color,sample,true,raw,semi,dither);
+   }
+   if(!flat_u)us.next(area);
+   if(!flat_v)vs.next(area);
+   if(!flat)for(unsigned ch=0;ch<3;ch++)cs[ch].next(area);
+  }
+ }
+}
+#else
+// Reference implementation (per-pixel inside test and divisions); build with -DAVOPSEMU_TEXTURED_TRIANGLE_REFERENCE to compare.
 void render_textured_triangle(Gpu& gpu,Gpu::Vertex a,Gpu::Vertex b,Gpu::Vertex c,int64_t area,int x0,int x1,int y0,int y1,uint16_t clut,bool flat,bool raw,bool semi,bool dither){
  const bool i0=inclusive(b,c),i1=inclusive(c,a),i2=inclusive(a,b);
  const Gpu::Vertex origin{x0,y0,0,0,0};
@@ -56,6 +134,7 @@ void render_textured_triangle(Gpu& gpu,Gpu::Vertex a,Gpu::Vertex b,Gpu::Vertex c
   row0+=step0_y;row1+=step1_y;row2+=step2_y;
  }
 }
+#endif
 }
 uint16_t Gpu::texel(unsigned u,unsigned v,uint16_t clut)const{
  if((draw_mode&0x800)&&allow_texture_y512)return 0;
@@ -74,17 +153,19 @@ uint16_t Gpu::texel(unsigned u,unsigned v,uint16_t clut)const{
 }
 void Gpu::fragment(int x,int y,uint32_t color,uint16_t texture,bool textured,bool raw,bool semi,bool dither){
  if(textured&&texture==0)return;
- uint16_t value=0;
+ uint16_t value;
  if(textured&&raw)value=texture;
  else{
   static constexpr int matrix[4][4]={{-4,0,-3,1},{2,-2,3,-1},{-3,1,-4,0},{3,-1,2,-2}};
-  const int adjustment=dither?matrix[y&3][x&3]:0;
-  for(unsigned c=0;c<3;c++){
-   int channel=(color>>(c*8))&255;
-   if(textured)channel=int((texture>>(c*5))&31)*channel/16;
-   channel=std::clamp(channel+adjustment,0,255);
-   value|=uint16_t((channel>>3)<<(c*5));
+  int c0=int(color&255),c1=int((color>>8)&255),c2=int((color>>16)&255);
+  if(textured){ // texel (5 bit) * colour (8 bit) / 16; both non-negative, so the shift equals the old division
+   c0=(int(texture&31)*c0)>>4;c1=(int((texture>>5)&31)*c1)>>4;c2=(int((texture>>10)&31)*c2)>>4;
   }
+  if(dither){
+   const int adjustment=matrix[y&3][x&3];
+   c0=std::clamp(c0+adjustment,0,255);c1=std::clamp(c1+adjustment,0,255);c2=std::clamp(c2+adjustment,0,255);
+  }else{c0=std::min(c0,255);c1=std::min(c1,255);c2=std::min(c2,255);} // no dither: values are already >=0
+  value=uint16_t((c0>>3)|((c1>>3)<<5)|((c2>>3)<<10));
   if(textured)value|=texture&0x8000;
  }
  const unsigned index=unsigned(y*1024+x);

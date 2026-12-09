@@ -33,6 +33,10 @@ struct Bus {
     void sample_irq_lines();
     void tick_timers(CpuProfileCounters* profile=nullptr);
     void tick_timers_batch(unsigned count);
+    // Bulk advance of 'count' ticks that the caller already knows to be quiet (devices_quiet() holds and count <= the
+    // quiet_span at the moment they began). Same state change as tick_timers_batch(count) takes in that case, without
+    // recomputing devices_quiet()/quiet_span(). Used by Cpu::run for side-effect-free MMIO reads.
+    void advance_quiet_known(unsigned count);
     bool devices_quiet()const;
     unsigned quiet_span(unsigned limit)const;
     template<bool Quiet> bool tick_impl(CpuProfileCounters* profile);
@@ -130,7 +134,18 @@ struct Cpu {
     std::string diagnostic() const;
     unsigned pending_reg=0;
     uint32_t pending_value=0;
+    // Batched run path (Cpu::run). Device ticks of plain RAM/scratchpad instructions are accumulated while every
+    // device is quiet (Bus::quiet_span) and applied in bulk before anything can observe them.
+    bool fast_run_enabled=true;      // false: run() is just a loop over step()
+    bool defer_exit=false;           // set by a step that had to synchronise devices (MMIO access)
+    unsigned deferred_ticks=0;       // device ticks owed by already executed instructions; 0 outside run()
+    unsigned quiet_left=0;           // inside a deferral phase: ticks still guaranteed quiet, not counting deferred_ticks
+    struct RunStats {uint64_t exact=0,deferred=0,phases=0,syncs=0,pure_syncs=0;} run_stats;
     explicit Cpu(Bus& b):bus(b){}
+    // Executes up to max_instructions step()s and returns how many were executed. Stops early after a BIOS
+    // SystemError or a debugger break. Architectural state is identical to calling step() the same number of times.
+    uint64_t run(uint64_t max_instructions);
+    void flush_deferred_ticks();
     bool configure_debug(const CpuDebugOptions& options,std::string& error);
     const CpuDebugOptions& debug_configuration()const noexcept{return debug_options;}
     std::size_t instruction_trace_records()const noexcept;
@@ -142,7 +157,7 @@ struct Cpu {
     void record_diagnostic_error(const char* message)noexcept;
     void reset(uint32_t entry=0xbfc00000);
     void step();
-    template<bool Profile> void step_impl();
+    template<bool Profile,bool Defer=false> void step_impl();
     void raise_debug_break(uint32_t ip,uint32_t opcode,CpuDebugBreakReason reason,unsigned code);
     void raise_exception(uint32_t ip,uint32_t fetched_opcode,bool has_opcode,bool in_delay,bool taken_delay,uint32_t delay_target,unsigned code,unsigned coprocessor,bool debug);
 };
