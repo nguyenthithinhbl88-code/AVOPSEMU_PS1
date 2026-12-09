@@ -34,5 +34,29 @@ int main(){try{
  exec(0x42000010,0,0);check(c.cop0[12]==0x400000);
  exec(0xffffffff,0,0);check(((c.cop0[13]>>2)&31)==10);
  exec(R(1,2,3,7),4,0x80000000);check(c.r[3]==0xf8000000);
- std::cout<<"PASS: HI/LO, multiply/divide edges, overflow, delay-slot exception, alignment, byte load, unaligned pairs, COP0, reserved instruction, arithmetic shift\n";
+ // COP0 BDA/BDAM data-address watchpoints (masked address, read/write selection and trap control).
+ constexpr uint32_t dcic_de=1u<<23,dcic_dae=1u<<25,dcic_dr=1u<<26,dcic_dw=1u<<27;
+ constexpr uint32_t dcic_kd=1u<<29,dcic_tr=1u<<31;
+ c.reset(0);c.r[1]=0x100;b.write32(0,I(35,1,3,0));b.write32(0x100,0x12345678);
+ c.cop0[5]=0x100;c.cop0[9]=0xffffffffu;c.cop0[7]=dcic_de|dcic_dae|dcic_dr|dcic_kd|dcic_tr;c.step();
+ check(c.pc==0xbfc00140u&&c.cop0[14]==0&&((c.cop0[13]>>2)&31)==9);
+ check((c.cop0[7]&0x1du)==0x0du&&c.pending_reg==0&&c.r[3]==0);
+ // BDAM masks the low address nibble: 0x110 must not match BDA=0x100 with a 16-byte mask.
+ c.reset(0);c.r[1]=0x110;b.write32(0,I(35,1,3,0));b.write32(0x110,0x87654321);
+ c.cop0[5]=0x100;c.cop0[9]=0xfffffff0u;c.cop0[7]=dcic_de|dcic_dae|dcic_dr|dcic_kd|dcic_tr;c.step();
+ check(c.pc==4&&c.pending_reg==3&&(c.cop0[7]&0x0du)==0);
+ // A masked hit sets DB/DA/R; with TR clear the load completes normally.
+ c.reset(0);c.r[1]=0x10c;b.write32(0,I(35,1,3,0));b.write32(0x10c,0xcafebabe);
+ c.cop0[5]=0x100;c.cop0[9]=0xfffffff0u;c.cop0[7]=dcic_de|dcic_dae|dcic_dr|dcic_kd;c.step();
+ check(c.pc==4&&c.pending_reg==3&&c.pending_value==0xcafebabe&&(c.cop0[7]&0x0du)==0x0du);
+ // A write breakpoint traps before committing the store and records DB/DA/W.
+ c.reset(0);c.r[1]=0x100;c.r[2]=0xaabbccddu;b.write32(0,I(43,1,2,0));b.write32(0x100,0x11223344);
+ c.cop0[5]=0x100;c.cop0[9]=0xffffffffu;c.cop0[7]=dcic_de|dcic_dae|dcic_dw|dcic_kd|dcic_tr;c.step();
+ check(c.pc==0xbfc00140u&&((c.cop0[13]>>2)&31)==9&&(c.cop0[7]&0x15u)==0x15u&&b.read32(0x100)==0x11223344);
+ // A data breakpoint in a taken branch delay slot preserves BD/BT and points EPC at the branch.
+ c.reset(0);c.r[1]=0x100;b.write32(0,I(4,0,0,1));b.write32(4,I(35,1,3,0));b.write32(0x100,0xabcdef01);
+ c.cop0[5]=0x100;c.cop0[9]=0xffffffffu;c.cop0[7]=dcic_de|dcic_dae|dcic_dr|dcic_kd|dcic_tr;
+ c.step();check(c.delay_slot&&c.branch_taken);c.step();
+ check(c.pc==0xbfc00140u&&c.cop0[14]==0&&(c.cop0[13]&0xc0000000u)==0xc0000000u);
+ std::cout<<"PASS: HI/LO, COP0 data watchpoints, overflow, delay-slot exception, alignment, byte load, unaligned pairs, reserved instruction\n";
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

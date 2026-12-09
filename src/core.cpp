@@ -670,7 +670,28 @@ template<bool Profile,bool Defer> void Cpu::step_impl() {
         else{cop0[8]=address;exception(memory_store?5:4);}
         r[0]=0;tick_devices();if(profile_sample){profile_counters.phase_timer_pairs++;const auto elapsed=cpu_profile_elapsed_ns(execute_start,profile_counters.clock_pair_overhead_ns);profile_counters.execute_ns+=elapsed;profile_counters.sampled_execute_ns[op]+=elapsed;}return;
     }
+    // PS1 COP0 data-address breakpoint: DE + DAE + KD/UD + DR/DW gate BDA/BDAM matching.
+    // A trapped match raises the debug exception before the memory operation is committed.
+    bool data_breakpoint_trap=false;
+    if(memory_load||memory_store){
+        const uint32_t dcic=cop0[7];
+        const uint32_t data_debug_mode=(cop0[12]&2)?0x40000000u:0x20000000u;
+        const uint32_t access_enable=memory_store?(1u<<27):(1u<<26);
+        bool aligned_access=true;
+        if(op==33||op==37||op==41)aligned_access=(address&1u)==0;
+        else if(op==35||op==43||op==50||op==58)aligned_access=(address&3u)==0;
+        // LWC2/SWC2 still require CU2; let the normal CpU path take priority when it is disabled.
+        if(op==50||op==58)aligned_access=aligned_access&&((cop0[12]&(1u<<30))!=0);
+        if(aligned_access&&(dcic&0x02800000u)==0x02800000u&&
+           (dcic&data_debug_mode)&&(dcic&access_enable)&&
+           (((address^cop0[5])&cop0[9])==0)){
+            cop0[7]|=1u|(1u<<2)|(memory_store?(1u<<4):(1u<<3));
+            data_breakpoint_trap=(dcic&(1u<<31))!=0;
+        }
+    }
     {
+    if(data_breakpoint_trap)exception(9,0,true);
+    else {
     switch(op) {
     case 0:
         switch(ins&63) {
@@ -756,6 +777,7 @@ template<bool Profile,bool Defer> void Cpu::step_impl() {
         bus_write32(address&~3u,word);
     }break;
     default:exception(10);break;
+    }
     }
     }
     if(profile_sample){profile_counters.phase_timer_pairs++;const auto elapsed=cpu_profile_elapsed_ns(execute_start,profile_counters.clock_pair_overhead_ns);profile_counters.execute_ns+=elapsed;profile_counters.sampled_execute_ns[op]+=elapsed;}
