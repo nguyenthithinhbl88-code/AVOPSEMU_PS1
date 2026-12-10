@@ -887,10 +887,13 @@ uint64_t Cpu::run_fast(uint64_t budget){
             lpend=t;lpend_value=value;
             ticks+=((a+imm)&0x1fffffffu)<0x800000u?6u:0u; // main-RAM read wait states
         };
-        auto branch=[&](bool take) AVOPSEMU_INLINE_LAMBDA {
+        // Returns true for a taken short backward branch: the case then jumps to the single idle_check copy below the switch
+        // (instead of inlining it into every branch case, which bloated the hot loop and cost registers).
+        auto branch=[&](bool take) AVOPSEMU_INLINE_LAMBDA -> bool {
             flow=take?3:1;
             if(take){lnext=ip+4+(imm<<2);// lpc!=ip+4: the branch sits in another branch's delay slot, so the state is not periodic here.
-                if(idle_skip_enabled&&uint32_t(imm+max_idle_length)<max_idle_length&&lpc==ip+4)idle_check(ip);}
+                return idle_skip_enabled&&uint32_t(imm+max_idle_length)<max_idle_length&&lpc==ip+4;}
+            return false;
         };
         switch(op?op:64u|(ins&63)){
             case 64:commit();R[d]=b<<sh;break;case 66:commit();R[d]=b>>sh;break;case 67:commit();R[d]=sar(b,sh);break;
@@ -905,10 +908,10 @@ uint64_t Cpu::run_fast(uint64_t budget){
             case 97:commit();R[d]=a+b;break;case 99:commit();R[d]=a-b;break;
             case 100:commit();R[d]=a&b;break;case 101:commit();R[d]=a|b;break;case 102:commit();R[d]=a^b;break;case 103:commit();R[d]=~(a|b);break;
             case 106:commit();R[d]=signed32(a)<signed32(b);break;case 107:commit();R[d]=a<b;break;
-        case 1:commit();if((t&0x1e)==0x10)R[31]=ip+8;branch((t&1)?signed32(a)>=0:signed32(a)<0);break;
+        case 1:commit();if((t&0x1e)==0x10)R[31]=ip+8;if(branch((t&1)?signed32(a)>=0:signed32(a)<0))goto idle;break;
         case 2:case 3:commit();if(op==3)R[31]=ip+8;flow=3;lnext=((ip+4)&0xf0000000)|((ins&0x3ffffff)<<2);break;
-        case 4:commit();branch(a==b);break;case 5:commit();branch(a!=b);break;
-        case 6:commit();branch(signed32(a)<=0);break;case 7:commit();branch(signed32(a)>0);break;
+        case 4:commit();if(branch(a==b))goto idle;break;case 5:commit();if(branch(a!=b))goto idle;break;
+        case 6:commit();if(branch(signed32(a)<=0))goto idle;break;case 7:commit();if(branch(signed32(a)>0))goto idle;break;
         case 9:commit();R[t]=a+imm;break;
         case 10:commit();R[t]=signed32(a)<signed32(imm);break;case 11:commit();R[t]=a<imm;break;
         case 12:commit();R[t]=a&(ins&65535);break;case 13:commit();R[t]=a|(ins&65535);break;case 14:commit();R[t]=a^(ins&65535);break;case 15:commit();R[t]=ins<<16;break;
@@ -923,6 +926,10 @@ uint64_t Cpu::run_fast(uint64_t budget){
         default:goto leave; // not a fast-path instruction: nothing has been modified
         }
         R[0]=0;
+        continue;
+    idle:
+        idle_check(ip);
+        R[0]=0; // idle_check returns early while sleeping, so clear it here as the common path does
     }
 leave:
     const uint64_t n=count-first;
