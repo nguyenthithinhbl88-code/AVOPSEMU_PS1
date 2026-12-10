@@ -40,6 +40,9 @@ struct Cdrom {
  std::array<int16_t,2> audio_sample();
  // 0=auto from BOOT executable prefix, 1=USA, 2=Europe, 3=Japan, 4=unlicensed.
  unsigned region=0,detected_region=4;
+ // Host option: make GetID report a licensed disc even when the mounted image is not a PS1 disc
+ // (no SLUS/SLES/SLPS boot name, audio/data CD, homebrew). Region follows the BIOS (1=USA,2=Europe,3=Japan).
+ bool force_licensed=false;unsigned forced_region=1;
  std::string boot_name;
  std::deque<uint8_t> params,response,data;
  struct Event{uint8_t irq;std::vector<uint8_t> bytes;};
@@ -68,5 +71,8 @@ struct Cdrom {
  std::string boot_path();
  std::vector<uint8_t> boot_exe();
  unsigned effective_region()const{return region?region:detected_region;}
+ // Region reported by GetID. Unlicensed discs only get one when force_licensed is on and a disc is present.
+ unsigned id_region()const{const auto r=effective_region();return (r>=1&&r<=3)?r:(force_licensed&&sectors?forced_region:r);}
+ static unsigned region_from_bios(const std::vector<uint8_t>& image);
 };
 }

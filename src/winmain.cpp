@@ -85,6 +85,9 @@ void configure_cpu_debug(ps1::Cpu& target,const avopsui::Preferences& value){
 void apply_cpu_debug_preferences(){
  if(!cpu)return;std::lock_guard<ps1::MachineMutex> lock(machine_mutex);configure_cpu_debug(*cpu,preferences);
 }
+void apply_disc_preferences(){
+ if(!bus)return;std::lock_guard<ps1::MachineMutex> lock(machine_mutex);bus->cd.force_licensed=preferences.force_non_ps1_disc;
+}
 void save_keyboard(HWND w,bool=false){
  preferences.wasd_profile=wasd_profile;preferences.neutral_opposites=keyboard.neutral_opposites;preferences.keyboard_keys=keyboard.keys;persist_preferences(w);
 }
@@ -362,7 +365,7 @@ void rebuild_ui_resources(){
 void apply_preferences(HWND w){
  const bool restart=running&&(limit_speed!=preferences.limit_speed||pace_device_clock!=preferences.pace_device_clock);
  if(restart)stop(w);
- apply_cpu_debug_preferences();
+ apply_cpu_debug_preferences();apply_disc_preferences();
  if(w&&preferences.fullscreen!=fullscreen){
   std::wstring error;
   if(!set_fullscreen_window(w,preferences.fullscreen,error)){preferences.fullscreen=fullscreen;show_fullscreen_error(w,error);}
@@ -748,7 +751,7 @@ int run_gui(HINSTANCE h,int show){
  keyboard.keys=preferences.keyboard_keys;keyboard.neutral_opposites=preferences.neutral_opposites;
  large_view=!preferences.show_sidebar;debug_visible=preferences.show_debugger;toolbar_visible=preferences.show_toolbar;status_visible=preferences.show_status;fps_hud_visible=preferences.show_fps;
   avopsui::apply_palette(preferences.theme,preferences.accent);avopsui::set_game_library_font_size(preferences.font_size);rebuild_ui_resources();
-  bus=std::make_unique<ps1::Bus>();cpu=std::make_unique<ps1::Cpu>(*bus);ps1::install_demo(*bus);cpu->reset(0);configure_cpu_debug(*cpu,preferences);
+  bus=std::make_unique<ps1::Bus>();cpu=std::make_unique<ps1::Cpu>(*bus);ps1::install_demo(*bus);cpu->reset(0);configure_cpu_debug(*cpu,preferences);bus->cd.force_licensed=preferences.force_non_ps1_disc;
  WNDCLASSW c{};c.lpfnWndProc=proc;c.hInstance=h;c.lpszClassName=L"AVOPSEMUWindow";c.hIcon=LoadIconW(h,MAKEINTRESOURCEW(1));c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=background_brush;
  WNDCLASSW v{};v.lpfnWndProc=vramProc;v.hInstance=h;v.lpszClassName=L"PS1Vram";v.hCursor=LoadCursor(nullptr,IDC_ARROW);
  if(!RegisterClassW(&v))return 1;

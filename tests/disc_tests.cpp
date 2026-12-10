@@ -77,6 +77,10 @@ int main(int argc,char** argv){try{
  ck(command(0x1e,{})==3,"ReadTOC ack");ack();ck(wait()==2,"ReadTOC complete");ack();
  ck(command(0x1a,{})==3,"GetID ack");ack();ck(wait()==5,"auto homebrew unlicensed");ack();
  b.cd.region=1;ck(command(0x1a,{})==3,"GetID override ack");ack();ck(wait()==2&&response()==std::vector<uint8_t>({2,0,0x20,0,'S','C','E','A'}),"GetID explicitly emulated region");ack();
+ // Host option: force GetID to report a licensed disc for non-PS1 images, region from the BIOS.
+ b.cd.region=0;b.cd.force_licensed=true;b.cd.forced_region=2;ck(command(0x1a,{})==3,"GetID forced ack");ack();ck(wait()==2&&response()==std::vector<uint8_t>({2,0,0x20,0,'S','C','E','E'}),"GetID forced licensed (Europe)");ack();
+ b.cd.force_licensed=false;ck(command(0x1a,{})==3,"GetID unforced ack");ack();ck(wait()==5,"GetID unlicensed again once option is off");ack();
+ {std::vector<uint8_t> rom(512*1024,0);const char v[]="System ROM Version 4.4 03/24/00 I";std::copy(v,v+sizeof(v)-1,rom.begin()+0x100);ck(ps1::Cdrom::region_from_bios(rom)==3,"BIOS region letter I -> Japan");rom.assign(512*1024,0);ck(ps1::Cdrom::region_from_bios(rom)==1,"BIOS region fallback USA");}
  // Commands submitted under a pending IRQ are deferred, not host exceptions.
  ck(command(1,{})==3,"Getstat");w(1,0x13);ck(b.cd.pending.size()==1,"queued command");ack();ck(wait()==3&&response().size()==3,"queued GetTN response");ack();
  const auto n=b.cd.sectors;rejected=false;try{b.cd.mount(temp/"bad.cue");}catch(const std::exception&){rejected=true;}ck(rejected&&b.cd.sectors==n,"atomic controller mount");

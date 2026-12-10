@@ -43,5 +43,28 @@ int main(){try{
   if(a.vram!=b.vram)throw std::runtime_error("incremental raster differs from v30.1 reference at case "+std::to_string(test));
   cases++;
  }
+ // VRAM->VRAM copy (GP0 80h), CPU->VRAM upload (A0h) and VRAM->CPU read (C0h) against the plain sequential reference.
+ for(unsigned test=0;test<600;test++){
+  a.vram=background;a.force_mask=test&1;a.check_mask=test&2;b=a;
+  const unsigned sx=rng()%1024,sy=rng()%512,dx=(test&4)?(sx+rng()%40)%1024:rng()%1024,dy=(test&4)?(sy+rng()%40)%512:rng()%512;
+  const unsigned w=1+rng()%((test&8)?1024:100),h=1+rng()%((test&8)?512:60);
+  a.gp0(0x80000000);a.gp0(sx|(sy<<16));a.gp0(dx|(dy<<16));a.gp0((w&1023)|((h&511)<<16));
+  const unsigned rw=((w&1023)-1&1023)+1,rh=(((h&511))-1&511)+1;
+  for(unsigned y=0;y<rh;y++)for(unsigned x=0;x<rw;x++)b.pixel(((dy+y)&511)*1024+((dx+x)&1023),b.vram[((sy+y)&511)*1024+((sx+x)&1023)]);
+  if(a.vram!=b.vram)throw std::runtime_error("VRAM copy differs from sequential reference at case "+std::to_string(test));
+  const unsigned ux=rng()%1024,uy=rng()%512,uw=1+rng()%70,uh=1+rng()%40;
+  a.gp0(0xa0000000);a.gp0(ux|(uy<<16));a.gp0(uw|(uh<<16));
+  std::vector<uint32_t> words((uw*uh+1)/2);for(auto& word:words)word=uint32_t(rng());
+  for(auto word:words)a.gp0(word);
+  for(unsigned i=0;i<uw*uh;i++)b.pixel(((uy+i/uw)&511)*1024+((ux+i%uw)&1023),uint16_t(words[i/2]>>((i&1)*16)));
+  if(a.vram!=b.vram)throw std::runtime_error("VRAM upload differs from reference at case "+std::to_string(test));
+  a.gp0(0xc0000000);a.gp0(ux|(uy<<16));a.gp0(uw|(uh<<16));
+  for(unsigned i=0;i<uw*uh;i+=2){
+   const uint32_t got=a.read_gp0();uint32_t want=b.vram[((uy+i/uw)&511)*1024+((ux+i%uw)&1023)];
+   if(i+1<uw*uh)want|=uint32_t(b.vram[((uy+(i+1)/uw)&511)*1024+((ux+(i+1)%uw)&1023)])<<16;
+   if(got!=want)throw std::runtime_error("VRAM read differs from reference at case "+std::to_string(test));
+  }
+  cases++;
+ }
  std::cout<<"PASS: "<<cases<<" seeded full-VRAM raster comparisons, winding/degenerate/clipping, flat/Gouraud, texture formats/window, raw/blended/dithered, masks\n";
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

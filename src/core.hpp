@@ -140,7 +140,11 @@ struct Cpu {
     bool defer_exit=false;           // set by a step that had to synchronise devices (MMIO access)
     unsigned deferred_ticks=0;       // device ticks owed by already executed instructions; 0 outside run()
     unsigned quiet_left=0;           // inside a deferral phase: ticks still guaranteed quiet, not counting deferred_ticks
-    struct RunStats {uint64_t exact=0,deferred=0,phases=0,syncs=0,pure_syncs=0;} run_stats;
+    struct RunStats {uint64_t exact=0,deferred=0,phases=0,syncs=0,pure_syncs=0,fast=0,idle_skipped=0;} run_stats;
+    bool idle_skip_enabled=true;     // false: run_fast interprets every iteration of wait loops
+    bool fast_path_enabled=true;     // false: deferral phases use step_impl for every instruction (reference behaviour)
+    // Lean loop for plain instructions inside a deferral phase (see Cpu::run_fast). Returns how many instructions it executed.
+    uint64_t run_fast(uint64_t budget);
     explicit Cpu(Bus& b):bus(b){}
     // Executes up to max_instructions step()s and returns how many were executed. Stops early after a BIOS
     // SystemError or a debugger break. Architectural state is identical to calling step() the same number of times.

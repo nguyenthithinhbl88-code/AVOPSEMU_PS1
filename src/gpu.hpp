@@ -61,7 +61,11 @@ struct Gpu {
  bool force_mask=false,check_mask=false;
  void triangle(uint32_t color,uint32_t a,uint32_t b,uint32_t c);
  void shaded_triangle(uint32_t c0,uint32_t a,uint32_t c1,uint32_t b,uint32_t c2,uint32_t c);
- void pixel(unsigned index,uint16_t value);
+ // Inline: called once per rasterized pixel from gpu_render.cpp, a cross-TU call there is measurable.
+ inline void pixel(unsigned index,uint16_t value){
+  if(check_mask&&(vram[index]&0x8000))return;
+  vram[index]=uint16_t(value|(force_mask?0x8000:0));
+ }
  uint32_t status=0x14802000;
  unsigned upload_x=0,upload_y=0,upload_w=0,upload_h=0,upload_index=0;
  void gp0(uint32_t word);

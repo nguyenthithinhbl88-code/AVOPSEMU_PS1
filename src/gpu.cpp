@@ -57,18 +57,18 @@ void Gpu::gp1(uint32_t word){
 uint32_t Gpu::read_gp0(){
  if(!read_w)return read_latch;
  uint32_t v=0;
- for(unsigned i=0;i<2&&read_index<read_w*read_h;i++,read_index++){
-  unsigned x=(read_x+read_index%read_w)&1023,y=(read_y+read_index/read_w)&511;
-  v|=uint32_t(vram[y*1024+x])<<(i*16);
+ {
+  const unsigned total=read_w*read_h;
+  unsigned col=read_index%read_w,row=read_index/read_w;
+  for(unsigned i=0;i<2&&read_index<total;i++,read_index++){
+   v|=uint32_t(vram[((read_y+row)&511)*1024+((read_x+col)&1023)])<<(i*16);
+   if(++col==read_w){col=0;row++;}
+  }
  }
  if(read_index==read_w*read_h){read_w=0;status&=~(1u<<27);}
  read_latch=v;return v;
 }
 static int sx11(uint32_t v){v&=2047;return v&1024?int(v)-2048:int(v);}
-void Gpu::pixel(unsigned index,uint16_t value){
- if(check_mask&&(vram[index]&0x8000))return;
- vram[index]=uint16_t(value|(force_mask?0x8000:0));
-}
 void Gpu::triangle(uint32_t color,uint32_t a,uint32_t b,uint32_t c){
  shaded_triangle(color,a,color,b,color,c);
 }
@@ -80,11 +80,14 @@ void Gpu::gp0(uint32_t word){
  history[words++%history.size()]=word;
    if(upload_w){
    ScopedGpuRasterTimer raster_timer(raster_time_ns);
-  for(unsigned i=0;i<2 && upload_index<upload_w*upload_h;i++,upload_index++){
-   unsigned x=(upload_x+upload_index%upload_w)&1023,y=(upload_y+upload_index/upload_w)&511;
-   pixel(y*1024+x,uint16_t(word>>(i*16)));
+  const unsigned total=upload_w*upload_h;
+  unsigned index=upload_index,col=index%upload_w,row=index/upload_w; // one div/mod per word, then incremental
+  for(unsigned i=0;i<2&&index<total;i++,index++){
+   pixel(((upload_y+row)&511)*1024+((upload_x+col)&1023),uint16_t(word>>(i*16)));
+   if(++col==upload_w){col=0;row++;}
   }
-  if(upload_index==upload_w*upload_h)upload_w=0;
+  upload_index=index;
+  if(index==total)upload_w=0;
   return;
  }
  if(polyline_active){polyline_word(word);return;}
@@ -119,6 +122,17 @@ void Gpu::gp0(uint32_t word){
   unsigned sx=packet[1]&1023,sy=(packet[1]>>16)&511,dx=packet[2]&1023,dy=(packet[2]>>16)&511;
   unsigned w=((packet[3]-1)&1023)+1,h=(((packet[3]>>16)-1)&511)+1;
   // Sequential copy is a functional approximation for overlapping hardware blocks.
+  const bool no_wrap=sx+w<=1024&&dx+w<=1024&&sy+h<=512&&dy+h<=512;
+  const bool disjoint=dx+w<=sx||sx+w<=dx||dy+h<=sy||sy+h<=dy;
+  if(no_wrap&&disjoint){ // row-wise block copy; overlapping/wrapping blocks keep the exact sequential path below
+   for(unsigned y=0;y<h;y++){
+    uint16_t* dst=vram.data()+(dy+y)*1024+dx;const uint16_t* src=vram.data()+(sy+y)*1024+sx;
+    if(check_mask){for(unsigned x=0;x<w;x++)pixel((dy+y)*1024+dx+x,src[x]);}
+    else if(force_mask){for(unsigned x=0;x<w;x++)dst[x]=uint16_t(src[x]|0x8000);}
+    else std::copy_n(src,w,dst);
+   }
+   return;
+  }
   for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++)pixel(((dy+y)&511)*1024+((dx+x)&1023),vram[((sy+y)&511)*1024+((sx+x)&1023)]);
   return;
  }

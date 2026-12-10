@@ -15,9 +15,24 @@ void Cdrom::reset_controller(){
  lba=last_lba=data_lba=0;sectors_with_fifo_tail=0;index=flag=mode=filter_file=filter_channel=0;enable=31;busy=false;response_delay=sector_delay=irq_delay=0;clocks=0;sector_buffer.clear();buffer_valid=sector_pending=false;playing=reading=requested=muted=header_valid=false;xa_muted=false;sound_coding=0;audio_position=588;audio_start_delay=0;playing_track=0;cdda_frames=cdda_sectors=0;audio_sector.fill(0);active_volume.fill(0);motor=true;
  params.clear();response.clear();data.clear();events.clear();pending.clear();commands=sectors_read=transactions=0;history.fill({});last_command=last_error=0;last_header.fill(0);volume.fill(0);
 }
-void Cdrom::eject(){disc=DiscImage{};sectors=0;boot_name.clear();detected_region=4;reset_controller();}
+void Cdrom::eject(){disc=DiscImage{};sectors=0;boot_name.clear();detected_region=4;reset_controller();} // force_licensed/forced_region are host settings and survive eject
+unsigned Cdrom::region_from_bios(const std::vector<uint8_t>& image){
+ // Retail BIOS ends its version string with a region letter: "System ROM Version 4.4 03/24/00 A" (A=USA, E=Europe, I=Japan).
+ static const char key[]="System ROM Version";
+ const auto it=std::search(image.begin(),image.end(),std::begin(key),std::end(key)-1);
+ if(it==image.end())return 1;
+ for(auto p=it;p!=image.end()&&*p>=32&&*p<127;++p){
+  const auto q=p+1;
+  if(q==image.end()||*q<32||*q>=127){
+   const char c=char(std::toupper(*p));
+   return c=='E'?2:c=='I'?3:1;
+  }
+ }
+ return 1;
+}
 void Cdrom::mount(const std::filesystem::path& path){
- Cdrom fresh;fresh.disc.open(path);fresh.sectors=fresh.disc.sectors;
+ const bool keep_force=force_licensed;const unsigned keep_region=forced_region;
+ Cdrom fresh;fresh.force_licensed=keep_force;fresh.forced_region=keep_region;fresh.disc.open(path);fresh.sectors=fresh.disc.sectors;
  // GetID region is emulated metadata, not a claim that a BIN contains SCEx wobble.
  try{
   fresh.boot_name=fresh.boot_path();auto name=fresh.boot_name;
@@ -211,7 +226,7 @@ void Cdrom::execute(uint8_t v,const std::deque<uint8_t>& p){
  }break;
  case 0x19:if(count(1)){if(p[0]==0x20)reply(3,{0x95,0x07,0x24,0xc1});else error(0x10);}break;
  case 0x1a:if(count(0)){
-  ack();const auto r=effective_region();
+  ack();const auto r=id_region();
   if(sectors&&r>=1&&r<=3)reply(2,{status(),0,0x20,0,'S','C','E',uint8_t(r==1?'A':r==2?'E':'I')});
   else reply(5,{uint8_t(status()|8),sectors?uint8_t(0x80):uint8_t(0x40),0,0,0,0,0,0});
  }break;

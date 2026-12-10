@@ -21,7 +21,7 @@ constexpr unsigned category_count=sizeof(categories)/sizeof(categories[0]);
 constexpr int category_id=1000,theme_id=1100,accent_id=1101,font_id=1102;
 constexpr int toolbar_id=1110,status_id=1111,fps_id=1112,sidebar_id=1113,debugger_id=1114;
 constexpr int reset_ui_id=1120,export_id=1121,import_id=1122;
-constexpr int mute_id=1200,pace_id=1201,bios_id=1202,pace_clock_id=1203;
+constexpr int mute_id=1200,pace_id=1201,bios_id=1202,pace_clock_id=1203,force_disc_id=1204;
 constexpr int default_keys_id=1300,wasd_keys_id=1301,neutral_id=1302,key_base_id=1320;
 constexpr int stretch_screen_id=1400,fullscreen_id=1401;
 constexpr int cpu_profiler_id=1500,cpu_profile_interval_id=1501,cpu_trace_id=1502,cpu_trace_size_id=1503,cpu_trace_export_id=1504;
@@ -329,6 +329,8 @@ void build_page(WindowState& state){
 		add_label(state,L"VSync is not available in the GDI presentation path; modeled VBlank is not display FPS.",190,44);
 		add_checkbox(state,L"Pace on emulated PS1 clock (fixes running too fast on 110/120 Hz+ monitors)",pace_clock_id,246,p.pace_device_clock);
 		add_label(state,L"On: speed follows the modeled 33.8688 MHz machine clock (NTSC ~59.9 Hz / PAL ~50 Hz VBlank) and never the monitor refresh rate. Off: legacy instruction-count pacing, which runs fast because RAM wait states are not counted. Applies when Limit execution is on.",290,92);
+		add_checkbox(state,L"Force BIOS to read non-PS1 discs (fun option)",force_disc_id,396,p.force_non_ps1_disc);
+		add_label(state,L"On: the CD-ROM GetID command always reports a licensed disc (region taken from the loaded BIOS), so the BIOS no longer rejects unlicensed / non-PS1 images. Takes effect immediately; reset the game if the BIOS already rejected the disc.",440,72);
 		break;
 	case 6:{
 		add_label(state,L"Keyboard profile: choose a preset, then select a mapping and press a key.",78,30);
@@ -430,6 +432,7 @@ LRESULT CALLBACK settings_proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
 		else if(id==mute_id)p.muted=SendMessageW(reinterpret_cast<HWND>(lp),BM_GETCHECK,0,0)==BST_CHECKED;
 		else if(id==pace_id)p.limit_speed=SendMessageW(reinterpret_cast<HWND>(lp),BM_GETCHECK,0,0)==BST_CHECKED;
 		else if(id==pace_clock_id)p.pace_device_clock=SendMessageW(reinterpret_cast<HWND>(lp),BM_GETCHECK,0,0)==BST_CHECKED;
+		else if(id==force_disc_id)p.force_non_ps1_disc=SendMessageW(reinterpret_cast<HWND>(lp),BM_GETCHECK,0,0)==BST_CHECKED;
 		else if(id==bios_id){if(state->actions.choose_bios)state->actions.choose_bios();build_page(*state);return 0;}
 		else if(id==default_keys_id){set_preset(p,false);apply_changes(*state);build_page(*state);return 0;}
 		else if(id==wasd_keys_id){set_preset(p,true);apply_changes(*state);build_page(*state);return 0;}
@@ -534,6 +537,7 @@ PreferenceLoadResult read_preferences(const std::filesystem::path& path,const st
 		   !read_boolean(source,L"UI",L"StretchScreen",candidate.stretch_screen,candidate.stretch_screen,result.error)||
 		   !read_boolean(source,L"Hardware",L"LimitSpeed",candidate.limit_speed,candidate.limit_speed,result.error)||
 		   !read_boolean(source,L"Hardware",L"PaceByDeviceClock",candidate.pace_device_clock,candidate.pace_device_clock,result.error)||
+		   !read_boolean(source,L"Hardware",L"ForceNonPs1Disc",candidate.force_non_ps1_disc,candidate.force_non_ps1_disc,result.error)||
 		   !read_boolean(source,L"Hardware",L"Muted",candidate.muted,candidate.muted,result.error)||
 		   !read_unsigned(source,L"Window",L"Width",candidate.window_width,1040,8192,candidate.window_width,result.error)||
 		   !read_unsigned(source,L"Window",L"Height",candidate.window_height,780,8192,candidate.window_height,result.error)||
@@ -575,7 +579,7 @@ bool write_preferences(const std::filesystem::path& path,const Preferences& valu
 	   !put(L"UI",L"ShowToolbar",boolean(value.show_toolbar))||!put(L"UI",L"ShowStatus",boolean(value.show_status))||!put(L"UI",L"ShowFps",boolean(value.show_fps))||!put(L"UI",L"ShowSidebar",boolean(value.show_sidebar))||!put(L"UI",L"ShowDebugger",boolean(value.show_debugger))||!put(L"UI",L"StretchScreen",boolean(value.stretch_screen))||
 	   !put(L"CPU",L"ProfilerEnabled",boolean(value.cpu_profiler_enabled))||!put(L"CPU",L"ProfileSampleInterval",number(value.cpu_profile_sample_interval))||!put(L"CPU",L"InstructionTraceEnabled",boolean(value.cpu_trace_enabled))||!put(L"CPU",L"TraceBufferSize",number(value.cpu_trace_buffer_size))||
 	   !put(L"CPU",L"BreakOnReservedInstruction",boolean(value.cpu_break_on_reserved))||!put(L"CPU",L"BreakOnException",boolean(value.cpu_break_on_exception))||!put(L"CPU",L"PCBreakpointEnabled",boolean(value.cpu_pc_breakpoint_enabled))||!put(L"CPU",L"PCBreakpointAddress",number(value.cpu_pc_breakpoint_address))||!put(L"CPU",L"DiagnosticLogging",boolean(value.cpu_diagnostic_logging))||!put(L"CPU",L"FastRun",boolean(value.cpu_fast_run))||
-	   !put(L"Hardware",L"LimitSpeed",boolean(value.limit_speed))||!put(L"Hardware",L"PaceByDeviceClock",boolean(value.pace_device_clock))||!put(L"Hardware",L"Muted",boolean(value.muted))||!put(L"Hardware",L"BiosPath",value.bios_path)||
+	   !put(L"Hardware",L"LimitSpeed",boolean(value.limit_speed))||!put(L"Hardware",L"PaceByDeviceClock",boolean(value.pace_device_clock))||!put(L"Hardware",L"ForceNonPs1Disc",boolean(value.force_non_ps1_disc))||!put(L"Hardware",L"Muted",boolean(value.muted))||!put(L"Hardware",L"BiosPath",value.bios_path)||
 	   !put(L"Keyboard",L"Wasd",boolean(value.wasd_profile))||!put(L"Keyboard",L"NeutralOpposites",boolean(value.neutral_opposites))||
 	   !put(L"Window",L"Width",number(value.window_width))||!put(L"Window",L"Height",number(value.window_height))||!put(L"Window",L"Maximized",boolean(value.window_maximized))||!put(L"Window",L"Fullscreen",boolean(value.fullscreen)))return false;
 	for(unsigned i=0;i<value.keyboard_keys.size();i++)if(!put(L"Keyboard",(L"Key"+std::to_wstring(i)).c_str(),number(value.keyboard_keys[i])))return false;

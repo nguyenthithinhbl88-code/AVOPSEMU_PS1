@@ -170,13 +170,15 @@ void Gpu::fragment(int x,int y,uint32_t color,uint16_t texture,bool textured,boo
  }
  const unsigned index=unsigned(y*1024+x);
  if(semi&&(!textured||(texture&0x8000))){
-  const auto back=vram[index];uint16_t blended=value&0x8000;
-  for(unsigned c=0;c<3;c++){
-   const int b=(back>>(c*5))&31,f=(value>>(c*5))&31;int result=0;
-   switch((draw_mode>>5)&3){case 0:result=b/2+f/2;break;case 1:result=b+f;break;case 2:result=b-f;break;case 3:result=b+f/4;break;}
-   blended|=uint16_t(std::clamp(result,0,31)<<(c*5));
+  // Blend mode is selected once (not per channel); operands are 5-bit and non-negative so >> equals the old /.
+  const unsigned back=vram[index];unsigned blended=value&0x8000u;
+  switch((draw_mode>>5)&3){
+  case 0:for(unsigned s=0;s<15;s+=5)blended|=((((back>>s)&31)>>1)+(((value>>s)&31)>>1))<<s;break;
+  case 1:for(unsigned s=0;s<15;s+=5)blended|=unsigned(std::min(int(((back>>s)&31)+((value>>s)&31)),31))<<s;break;
+  case 2:for(unsigned s=0;s<15;s+=5)blended|=unsigned(std::max(int((back>>s)&31)-int((value>>s)&31),0))<<s;break;
+  default:for(unsigned s=0;s<15;s+=5)blended|=unsigned(std::min(int(((back>>s)&31)+(((value>>s)&31)>>2)),31))<<s;break;
   }
-  value=blended;
+  value=uint16_t(blended);
  }
  pixel(index,value);
 }
@@ -192,28 +194,41 @@ void Gpu::render_triangle(Vertex a,Vertex b,Vertex c,uint16_t clut,bool textured
    render_textured_triangle(*this,a,b,c,area,x0,x1,y0,y1,clut,flat,raw,semi,dither);
   return;
  }
+ if(x0>x1||y0>y1)return;
+ // Same scheme as the textured path: per row, solve the inside interval once (no per-pixel edge test) and step
+ // the colour with exact add-only division (no per-pixel int64 divide).
  const bool i0=inclusive(b,c),i1=inclusive(c,a),i2=inclusive(a,b);
+ const int64_t t0=i0?0:1,t1=i1?0:1,t2=i2?0:1;
  const Vertex origin{x0,y0,0,0,0};
  auto row0=edge(b,c,origin),row1=edge(c,a,origin),row2=edge(a,b,origin);
-  const int64_t step0_x=b.y-c.y,step1_x=c.y-a.y,step2_x=a.y-b.y;
-  const std::array<int64_t,3> color_a{{int64_t(a.color&255),int64_t((a.color>>8)&255),int64_t((a.color>>16)&255)}};
-  const std::array<int64_t,3> color_b{{int64_t(b.color&255),int64_t((b.color>>8)&255),int64_t((b.color>>16)&255)}};
-  const std::array<int64_t,3> color_c{{int64_t(c.color&255),int64_t((c.color>>8)&255),int64_t((c.color>>16)&255)}};
-  std::array<int64_t,3> color_step{};
-  if(!flat)for(unsigned channel=0;channel<3;channel++)color_step[channel]=step0_x*color_a[channel]+step1_x*color_b[channel]+step2_x*color_c[channel];
- for(int y=y0;y<=y1;y++,row0+=c.x-b.x,row1+=a.x-c.x,row2+=b.x-a.x){
- auto w0=row0,w1=row1,w2=row2;
-  std::array<int64_t,3> color_numerator{};
-  if(!flat)for(unsigned channel=0;channel<3;channel++)color_numerator[channel]=row0*color_a[channel]+row1*color_b[channel]+row2*color_c[channel];
-  for(int x=x0;x<=x1;x++,w0-=c.y-b.y,w1-=a.y-c.y,w2-=b.y-a.y){
-   if(w0>=0&&w1>=0&&w2>=0&&(w0!=0||i0)&&(w1!=0||i1)&&(w2!=0||i2)){
-    uint32_t color=a.color;
-    if(!flat)color=uint32_t(color_numerator[0]/area)|(uint32_t(color_numerator[1]/area)<<8)|(uint32_t(color_numerator[2]/area)<<16);
-    if(!semi&&!dither)pixel(unsigned(y*1024+x),opaque_rgb(color));
-    else fragment(x,y,color,0,false,raw,semi,dither);
-   }
-   if(!flat)for(unsigned channel=0;channel<3;channel++)color_numerator[channel]+=color_step[channel];
- }
+ const int64_t step0_x=b.y-c.y,step1_x=c.y-a.y,step2_x=a.y-b.y;
+ const int64_t step0_y=c.x-b.x,step1_y=a.x-c.x,step2_y=b.x-a.x;
+ const int64_t ca[3]={a.color&255,(a.color>>8)&255,(a.color>>16)&255};
+ const int64_t cb[3]={b.color&255,(b.color>>8)&255,(b.color>>16)&255};
+ const int64_t cc[3]={c.color&255,(c.color>>8)&255,(c.color>>16)&255};
+ DivStep cs[3];
+ if(!flat)for(unsigned ch=0;ch<3;ch++)cs[ch].setup(step0_x*ca[ch]+step1_x*cb[ch]+step2_x*cc[ch],area);
+ const int64_t width=x1-x0;
+ const bool plain=!semi&&!dither;
+ const uint16_t flat_value=uint16_t(opaque_rgb(a.color)|(force_mask?0x8000:0));
+ for(int y=y0;y<=y1;y++,row0+=step0_y,row1+=step1_y,row2+=step2_y){
+  int64_t lo=0,hi=width;
+  if(!clip_edge(row0,step0_x,t0,lo,hi)||!clip_edge(row1,step1_x,t1,lo,hi)||!clip_edge(row2,step2_x,t2,lo,hi)||lo>hi)continue;
+  const int first=x0+int(lo),last=x0+int(hi);
+  if(flat&&plain&&!check_mask){ // opaque flat span: one fill
+   std::fill_n(vram.begin()+(y*1024+first),last-first+1,flat_value);
+   continue;
+  }
+  if(!flat){
+   const int64_t w0=row0+step0_x*lo,w1=row1+step1_x*lo,w2=row2+step2_x*lo;
+   for(unsigned ch=0;ch<3;ch++)cs[ch].start(w0*ca[ch]+w1*cb[ch]+w2*cc[ch],area);
+  }
+  for(int x=first;x<=last;x++){
+   const uint32_t color=flat?a.color:(uint32_t(cs[0].q)|(uint32_t(cs[1].q)<<8)|(uint32_t(cs[2].q)<<16));
+   if(plain)pixel(unsigned(y*1024+x),opaque_rgb(color));
+   else fragment(x,y,color,0,false,raw,semi,dither);
+   if(!flat)for(unsigned ch=0;ch<3;ch++)cs[ch].next(area);
+  }
  }
 }
 void Gpu::polygon_packet(){
