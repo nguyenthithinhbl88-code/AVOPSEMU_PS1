@@ -507,6 +507,7 @@ void restore_cpu_defaults(Preferences& value){
 	value.cpu_pc_breakpoint_address=defaults.cpu_pc_breakpoint_address;
 	value.cpu_diagnostic_logging=defaults.cpu_diagnostic_logging;
 	value.cpu_fast_run=defaults.cpu_fast_run;
+	value.cpu_jit=defaults.cpu_jit;
 }
 
 PreferenceLoadResult read_preferences(const std::filesystem::path& path,const std::filesystem::path& legacy_keyboard_path){
@@ -556,6 +557,7 @@ PreferenceLoadResult read_preferences(const std::filesystem::path& path,const st
 			   !read_boolean(source,L"CPU",L"PCBreakpointEnabled",candidate.cpu_pc_breakpoint_enabled,candidate.cpu_pc_breakpoint_enabled,result.error)||
 			   !read_unsigned(source,L"CPU",L"PCBreakpointAddress",0,0,0xffffffffu,breakpoint_address,result.error)||
 			   !read_boolean(source,L"CPU",L"DiagnosticLogging",candidate.cpu_diagnostic_logging,candidate.cpu_diagnostic_logging,result.error)||
+			   !read_boolean(source,L"CPU",L"Jit",candidate.cpu_jit,candidate.cpu_jit,result.error)||
 			   !read_boolean(source,L"CPU",L"FastRun",candidate.cpu_fast_run,candidate.cpu_fast_run,result.error))return result;
 			candidate.cpu_pc_breakpoint_address=breakpoint_address;
 		}
@@ -578,7 +580,7 @@ bool write_preferences(const std::filesystem::path& path,const Preferences& valu
 	   !put(L"UI",L"Theme",number(static_cast<unsigned>(value.theme)))||!put(L"UI",L"Accent",number(value.accent))||!put(L"UI",L"FontSize",number(value.font_size))||
 	   !put(L"UI",L"ShowToolbar",boolean(value.show_toolbar))||!put(L"UI",L"ShowStatus",boolean(value.show_status))||!put(L"UI",L"ShowFps",boolean(value.show_fps))||!put(L"UI",L"ShowSidebar",boolean(value.show_sidebar))||!put(L"UI",L"ShowDebugger",boolean(value.show_debugger))||!put(L"UI",L"StretchScreen",boolean(value.stretch_screen))||
 	   !put(L"CPU",L"ProfilerEnabled",boolean(value.cpu_profiler_enabled))||!put(L"CPU",L"ProfileSampleInterval",number(value.cpu_profile_sample_interval))||!put(L"CPU",L"InstructionTraceEnabled",boolean(value.cpu_trace_enabled))||!put(L"CPU",L"TraceBufferSize",number(value.cpu_trace_buffer_size))||
-	   !put(L"CPU",L"BreakOnReservedInstruction",boolean(value.cpu_break_on_reserved))||!put(L"CPU",L"BreakOnException",boolean(value.cpu_break_on_exception))||!put(L"CPU",L"PCBreakpointEnabled",boolean(value.cpu_pc_breakpoint_enabled))||!put(L"CPU",L"PCBreakpointAddress",number(value.cpu_pc_breakpoint_address))||!put(L"CPU",L"DiagnosticLogging",boolean(value.cpu_diagnostic_logging))||!put(L"CPU",L"FastRun",boolean(value.cpu_fast_run))||
+	   !put(L"CPU",L"BreakOnReservedInstruction",boolean(value.cpu_break_on_reserved))||!put(L"CPU",L"BreakOnException",boolean(value.cpu_break_on_exception))||!put(L"CPU",L"PCBreakpointEnabled",boolean(value.cpu_pc_breakpoint_enabled))||!put(L"CPU",L"PCBreakpointAddress",number(value.cpu_pc_breakpoint_address))||!put(L"CPU",L"DiagnosticLogging",boolean(value.cpu_diagnostic_logging))||!put(L"CPU",L"Jit",boolean(value.cpu_jit))||!put(L"CPU",L"FastRun",boolean(value.cpu_fast_run))||
 	   !put(L"Hardware",L"LimitSpeed",boolean(value.limit_speed))||!put(L"Hardware",L"PaceByDeviceClock",boolean(value.pace_device_clock))||!put(L"Hardware",L"ForceNonPs1Disc",boolean(value.force_non_ps1_disc))||!put(L"Hardware",L"Muted",boolean(value.muted))||!put(L"Hardware",L"BiosPath",value.bios_path)||
 	   !put(L"Keyboard",L"Wasd",boolean(value.wasd_profile))||!put(L"Keyboard",L"NeutralOpposites",boolean(value.neutral_opposites))||
 	   !put(L"Window",L"Width",number(value.window_width))||!put(L"Window",L"Height",number(value.window_height))||!put(L"Window",L"Maximized",boolean(value.window_maximized))||!put(L"Window",L"Fullscreen",boolean(value.fullscreen)))return false;

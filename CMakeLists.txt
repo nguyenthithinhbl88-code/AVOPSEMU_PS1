@@ -383,3 +383,11 @@ endif()
 add_executable(ps1_cpu_idle_skip_tests tests/cpu_idle_skip_tests.cpp)
 target_link_libraries(ps1_cpu_idle_skip_tests PRIVATE ps1_core)
 add_test(NAME cpu_idle_skip COMMAND ps1_cpu_idle_skip_tests)
+
+add_executable(jit_tests tests/jit_tests.cpp)
+target_link_libraries(jit_tests PRIVATE ps1_core)
+add_test(NAME jit_tests COMMAND jit_tests)
+
+add_executable(wav_writer_tests tests/wav_writer_tests.cpp)
+target_link_libraries(wav_writer_tests PRIVATE ps1_core)
+add_test(NAME wav_writer_tests COMMAND wav_writer_tests)

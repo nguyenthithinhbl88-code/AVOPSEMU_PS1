@@ -7,9 +7,23 @@
 #include <iterator>
 #include <filesystem>
 #include <stdexcept>
+#include <algorithm>
+#include <chrono>
+#include <csignal>
+#include <cstdint>
+#include <limits>
 #ifdef _WIN32
 #include "win_crash_diagnostics.hpp"
 #endif
+namespace {
+// Ctrl+C or SIGTERM (for example `timeout --signal=INT 600 ps1_lab ...`) ends an unlimited run cleanly:
+// the WAV header is finalized, the final capture is saved and --stats is printed.
+volatile std::sig_atomic_t stop_requested=0;
+extern "C" void on_stop_signal(int){stop_requested=1;}
+constexpr uint64_t unlimited_steps=std::numeric_limits<uint64_t>::max();
+// Longest batch when no WAV/capture boundary applies. About 20-80 ms of host time, which bounds how late a stop signal is noticed.
+constexpr uint64_t max_batch=uint64_t(1)<<22;
+}
 int main(int argc,char** argv){
 #ifdef _WIN32
  ps1::win_diag::install_handlers();
@@ -22,6 +36,12 @@ int main(int argc,char** argv){
    ps1::install_demo(bus);cpu.reset(0);for(int i=0;i<4;i++)cpu.step();std::cout<<"MIPS demo: 7 + 5 = "<<bus.read32(256)<<"\n";return 0;
   }
    std::string bios,exe,disc,wav,capture;
+   bool fast_run=true,jit=false,stats=false;
+   auto on_off=[](const std::string& name,const std::string& value){
+    if(value=="on")return true;
+    if(value=="off")return false;
+    throw std::runtime_error(name+" must be on or off");
+   };
 	   uint64_t steps=1000000,capture_interval=0;unsigned cpu_profile_interval=0;
   for(int i=1;i<argc;i++){
    const std::string arg=argv[i];if(i+1>=argc)throw std::runtime_error("Missing option value");
@@ -31,9 +51,19 @@ int main(int argc,char** argv){
 	else if(arg=="--disc")disc=value;
 	else if(arg=="--wav")wav=value;
 	else if(arg=="--capture")capture=value;
+	else if(arg=="--fast-run")fast_run=on_off(arg,value);
+	else if(arg=="--jit")jit=on_off(arg,value);
+	else if(arg=="--stats")stats=on_off(arg,value);
 	else if(arg=="--capture-every-instructions"){size_t used=0;capture_interval=std::stoull(value,&used);if(used!=value.size()||!capture_interval)throw std::runtime_error("Capture interval must be greater than zero");}
 	else if(arg=="--cpu-profile-interval"){size_t used=0;const auto interval=std::stoull(value,&used);if(used!=value.size()||interval<ps1::Cpu::minimum_profile_sample_interval||interval>ps1::Cpu::maximum_profile_sample_interval)throw std::runtime_error("CPU profile interval must be from 64 to 65536 instructions");cpu_profile_interval=static_cast<unsigned>(interval);}
-	else if(arg=="--steps"){size_t used=0;steps=std::stoull(value,&used);if(used!=value.size()||steps>1000000000)throw std::runtime_error("Step limit is 1000000000");}
+	else if(arg=="--steps"){
+	 if(value=="unlimited")steps=unlimited_steps;
+	 else{
+	  if(value.empty()||value.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Steps must be a number or unlimited");
+	  size_t used=0;try{steps=std::stoull(value,&used);}catch(const std::out_of_range&){throw std::runtime_error("Step count is too large");}
+	  if(used!=value.size())throw std::runtime_error("Steps must be a number or unlimited");
+	 }
+	}
    else throw std::runtime_error("Unknown CLI option");
   }
   if((bios.empty()&&exe.empty()&&disc.empty())||(!exe.empty()&&(!bios.empty()||!disc.empty())))throw std::runtime_error("Choose EXE, disc direct boot, or BIOS with optional disc");
@@ -59,27 +89,41 @@ int main(int argc,char** argv){
 	std::cout<<"Capture verified: prefix="<<prefix<<" framebuffer="<<result.framebuffer_width<<"x"<<result.framebuffer_height<<" pixel_format="<<result.pixel_format<<" bytes_written="<<result.total_bytes_written()<<" bytes_verified="<<result.total_bytes_verified()<<"\n";
 	return true;
    };
-   uint64_t last_capture=0;
-	 if(capture_interval){
-	for(uint64_t i=0;i<steps;i++){
-	 cpu.step();if(cpu.bios_system_error){std::cerr<<cpu.failure_summary()<<"\n"<<cpu.diagnostic();return 1;}
-	 if(writer&&(i&4095)==4095)writer->append(bus.spu.audio);
-	 const uint64_t completed=i+1;
-	 if(completed%capture_interval==0){if(!save_capture(capture+"-"+std::to_string(completed)))return 2;last_capture=completed;}
-	}
-   }else{
-	for(uint64_t i=0;i<steps;i++){cpu.step();if(cpu.bios_system_error){std::cerr<<cpu.failure_summary()<<"\n"<<cpu.diagnostic();return 1;}if(writer&&(i&4095)==4095)writer->append(bus.spu.audio);}
+   cpu.fast_run_enabled=fast_run;cpu.jit_enabled=jit;
+   // Run in batches that end exactly where the per-step loop used to act: every 4096 instructions for the WAV writer,
+   // every capture interval, and at the step limit. Cpu::run() stops by itself on a BIOS SystemError.
+   std::signal(SIGINT,on_stop_signal);std::signal(SIGTERM,on_stop_signal);
+   uint64_t last_capture=0,completed=0;bool stopped_by_signal=false;
+   const auto started=std::chrono::steady_clock::now();
+   while(completed<steps){
+    if(stop_requested){stopped_by_signal=true;break;}
+    uint64_t stop=steps;
+    if(steps-completed>max_batch)stop=completed+max_batch;
+    if(writer)stop=std::min(stop,(completed/4096+1)*4096);
+    if(capture_interval)stop=std::min(stop,(completed/capture_interval+1)*capture_interval);
+    completed+=cpu.run(stop-completed);
+    if(cpu.bios_system_error){std::cerr<<cpu.failure_summary()<<"\n"<<cpu.diagnostic();return 1;}
+    if(writer&&completed%4096==0)writer->append(bus.spu.audio);
+    if(capture_interval&&completed%capture_interval==0){if(!save_capture(capture+"-"+std::to_string(completed)))return 2;last_capture=completed;}
+   }
+   if(stopped_by_signal)std::cerr<<"Stopped by signal after "<<completed<<" instructions\n";
+   if(stats){
+    const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+    std::cerr<<"Stats: instructions="<<completed<<" seconds="<<seconds<<" MIPS="<<(seconds>0?completed/seconds/1e6:0.0)
+             <<" fast_run="<<(fast_run?"on":"off")<<" jit="<<(jit?"on":"off")<<"\n";
+    const auto& r=cpu.run_stats;
+    std::cerr<<"Stats: exact="<<r.exact<<" deferred="<<r.deferred<<" fast="<<r.fast<<" idle_skipped="<<r.idle_skipped<<" phases="<<r.phases<<" syncs="<<r.syncs<<"\n";
    }
   if(writer){writer->append(bus.spu.audio);writer->finish();}
-   if(!capture.empty()&&(!capture_interval||last_capture!=steps)){
-	const std::string prefix=capture_interval?capture+"-"+std::to_string(steps):capture;
+   if(!capture.empty()&&(!capture_interval||last_capture!=completed)){
+	const std::string prefix=capture_interval?capture+"-"+std::to_string(completed):capture;
 	if(!save_capture(prefix))return 2;
    }
   std::cout<<cpu.diagnostic();return 0;
    }catch(const std::exception& e){
 #ifdef _WIN32
 #endif
-	 std::cerr<<"Stopped: "<<e.what()<<"\nUsage: ps1_lab [--demo | --exe file --steps N | --disc file.cue --steps N | --bios bios.bin [--disc file.cue] --steps N [--wav output.wav] [--capture prefix [--capture-every-instructions N]]]\n";return 1;
+	 std::cerr<<"Stopped: "<<e.what()<<"\nUsage: ps1_lab [--demo | --exe file --steps N | --disc file.cue --steps N | --bios bios.bin [--disc file.cue] --steps N|unlimited [--wav output.wav] [--capture prefix [--capture-every-instructions N]]] [--fast-run on|off] [--jit on|off] [--stats on|off]\n";return 1;
   }catch(...){
 #ifdef _WIN32
 #endif

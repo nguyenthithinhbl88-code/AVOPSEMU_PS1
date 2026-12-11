@@ -23,6 +23,7 @@ struct Preferences {
 	bool cpu_profiler_enabled=false,cpu_trace_enabled=false;
 	unsigned cpu_profile_sample_interval=4096,cpu_trace_buffer_size=128;
 	bool cpu_break_on_reserved=false,cpu_break_on_exception=false,cpu_pc_breakpoint_enabled=false,cpu_diagnostic_logging=false;
+	bool cpu_jit=false;
 	bool cpu_fast_run=true; // Cpu::run batched device ticks; the profiler and debugger breaks always use exact stepping
 	uint32_t cpu_pc_breakpoint_address=0;
 	unsigned window_width=1440,window_height=900;

@@ -1,3 +1,4 @@
+#include "jit.hpp"
 #include "core.hpp"
 #include "cpu_crash_context.hpp"
 #include <algorithm>
@@ -776,6 +777,18 @@ void Cpu::flush_deferred_ticks(){
     const unsigned count=deferred_ticks;deferred_ticks=0;bus.tick_timers_batch(count);
 }
 
+// Side-effect-free MMIO reads that Cpu::run_fast may perform itself. A strict subset of pure_mmio_read: a throw from inside
+// run_fast would leave its locals unwritten, so SPU reads are accepted only where Spu::read cannot throw (it throws for
+// offsets >= 0x280, odd offsets and the manual FIFO register 0x1a8; the 0x27c bound also covers the second halfword of a word).
+// 'p' is the physical address of a naturally aligned access of 'width' bytes.
+static inline bool fast_pure_mmio(uint32_t p,unsigned width){
+    if(p-0x1f801070u<8u)return true;                 // I_STAT / I_MASK
+    if(p-0x1f801814u<4u)return true;                 // GPUSTAT
+    if(p>=0x1f801100&&p<0x1f801130){const unsigned reg=p&15;return (width==2||width==4)&&(reg==0||reg==8);} // timer count/target
+    if(p==0x1f801800)return width==1;                // CD index/status
+    if(p>=0x1f801c00&&p<0x1f801e80){const uint32_t off=p-0x1f801c00,lo=off&~1u;return off<0x27cu&&lo!=0x1a8u&&(width<4||lo+2!=0x1a8u);} // SPU
+    return false;
+}
 // Fast path for deferral phases. Executes plain instructions with exactly the architectural effect of step_impl<false,true>:
 // ALU, shifts, HI/LO, jumps/branches (with delay slots and the pending-load rules) and loads/stores that hit RAM or
 // scratchpad. Per-instruction work that cannot change inside a quiet phase is done once per call instead:
@@ -807,7 +820,7 @@ uint64_t Cpu::run_fast(uint64_t budget){
     //  - the last executed instruction is read back from the trace ring instead of being tracked separately;
     //  - R0 may be written freely inside the body because it is cleared before the next instruction reads it.
     if(quiet_left<max_cost)return 0;
-    const unsigned tick_limit=quiet_left-max_cost;
+    unsigned tick_limit=quiet_left-max_cost; // shrinks only when a pure MMIO load pays the owed ticks
     const uint64_t first=instructions,end=budget<~first?first+budget:~uint64_t(0);
     uint32_t lpc=pc,lnext=next_pc,lpend_value=pending_value;unsigned lpend=pending_reg;
     uint64_t count=first;unsigned ticks=deferred_ticks;
@@ -836,7 +849,9 @@ uint64_t Cpu::run_fast(uint64_t budget){
                     std::array<Trace,max_idle_length> pattern;
                     for(unsigned i=0;i<length;i++)pattern[i]=trace[(idle_count+i)%trace.size()];
                     const uint64_t skipped=loops*length,target=count+skipped;
-                    for(uint64_t j=skipped>trace.size()?target-trace.size():count;j<target;j++)trace[j%trace.size()]=pattern[(j-count)%length];
+                    const uint64_t from=skipped>trace.size()?target-trace.size():count;
+                    // One division for the starting phase, then a wrapping index: a divide per entry was a measurable hot spot.
+                    for(uint64_t j=from,k=(from-count)%length;j<target;j++){trace[j%trace.size()]=pattern[k];if(++k==length)k=0;}
                     count=target;ticks+=unsigned(loops)*period;run_stats.idle_skipped+=skipped;
                 }
             }
@@ -853,10 +868,33 @@ uint64_t Cpu::run_fast(uint64_t budget){
         if(vec<0x800000)ins=load_le32(ram+(vec&0x1fffff));
         else if(vec>=0x1fc00000&&vec<0x1fc80000)ins=load_le32(bios+(vec-0x1fc00000));
         else break;
+        if(jit_enabled&&!flow&&lnext==ip+4&&Jit::entry(ins)){
+            if(!jit)jit=std::make_shared<Jit>(int32_t(reinterpret_cast<const char*>(&hi)-reinterpret_cast<const char*>(R)),
+                int32_t(reinterpret_cast<const char*>(&lo)-reinterpret_cast<const char*>(R)),Bus::watched_byte);
+            const bool in_ram=vec<0x800000;
+            const uint8_t* code=in_ram?ram+(vec&0x1fffff):bios+(vec-0x1fc00000);
+            const unsigned avail=(in_ram?0x200000-(vec&0x1fffff):0x1fc80000-vec)/4;
+            const Jit::Block* block=jit->get(ip,code,avail);
+            const size_t slot=size_t(count%trace.size());
+            if(block&&block->n<=end-count&&ticks+block->lead<=tick_limit){
+                static_assert(sizeof(Trace)==24,"JIT trace layout");
+                Jit::Ctx c{R,&trace[slot],ram,scratch,lpend,lpend_value,uint32_t(isolated),0,0,0};
+                alignas(Trace) unsigned char tmp[sizeof(Trace)*Jit::max_len]; // left uninitialised on purpose
+                const bool wraps=slot+block->n>trace.size(); // ring wraps: record aside, then copy in
+                if(AVOPSEMU_UNLIKELY(wraps))c.trace=tmp;
+                block->fn(&c);
+                if(c.done){ // 0: the first instruction needs the interpreter; nothing was changed
+                    if(AVOPSEMU_UNLIKELY(wraps))for(unsigned k=0;k<c.done;k++)std::memcpy(&trace[(slot+k)%trace.size()],tmp+k*sizeof(Trace),sizeof(Trace));
+                    count+=c.done;ticks+=c.done+6*c.ram_loads;lpc=c.next_pc;lnext=lpc+4;
+                    lpend=c.pend_reg;lpend_value=c.pend_value;jit->executed+=c.done;
+                    continue;
+                }
+            }
+        }
         const unsigned op=ins>>26;
         const unsigned s=(ins>>21)&31,t=(ins>>16)&31;
         const uint32_t a=R[s],b=R[t];
-        uint8_t* mem=nullptr;
+        uint8_t* mem=nullptr;uint32_t mmio_value=0;
         if(op>=32){
             if(!((fast_ops>>op)&1))break;
             const uint32_t address=a+uint32_t(int32_t(int16_t(ins))),p=address&0x1fffffffu;
@@ -869,6 +907,21 @@ uint64_t Cpu::run_fast(uint64_t budget){
             }else if(p>=0x1f800000&&p<0x1f800400){
                 if(op>=40&&isolated)break;
                 mem=scratch+(p-0x1f800000);
+            }else if(op<40&&fast_pure_mmio(p,(op&3)+1)){
+                // Side-effect-free device read (the shape of every "wait until the device says so" loop). Same sequence as
+                // step_impl's sync_pure(): pay the owed ticks so the value is exact, keep the phase going, and let the load
+                // owe its own tick afterwards. Nothing has been modified if the owed ticks do not fit (cannot happen).
+                const unsigned owed=ticks;
+                if(owed>quiet_left)break;
+                quiet_left-=owed;deferred_ticks=0;ticks=0;tick_limit=quiet_left-max_cost;
+                bus.advance_quiet_known(owed);run_stats.pure_syncs++;
+                idle_pc=1; // an iteration containing a device read is never periodic: drop the idle snapshot
+                uint32_t v;
+                if(p-0x1f801070u<8u)v=(((p&4)?uint32_t(bus.irq_mask):uint32_t(bus.irq_status))&0xffffu)>>((p&3)*8); // bytes 2,3 read as 0
+                else if(p-0x1f801814u<4u)v=bus.gpu.status>>((p&3)*8);
+                else v=(op&3)==3?cpu_read32(bus,address):(op&3)==1?uint32_t(cpu_read16(bus,address)):uint32_t(cpu_read8(bus,address));
+                store_le32(reinterpret_cast<uint8_t*>(&mmio_value),v);
+                mem=reinterpret_cast<uint8_t*>(&mmio_value);
             }else break;
         }
         const unsigned d=(ins>>11)&31,sh=(ins>>6)&31;
@@ -958,10 +1011,16 @@ uint64_t Cpu::run(uint64_t max_instructions){
     // The first instruction is exact: it synchronises IRQ line sampling with whatever the host changed since the last run.
     if(max_instructions==0)return 0;
     step_impl<false,false>();done++;run_stats.exact++;
+    // Exact steps taken before the next phase attempt while devices are quiet but an event is close: 1, 2, 4, 8.
+    // A single event is crossed with little wasted exact stepping; spans that stay short (dot-clock timer) still amortise.
+    unsigned backoff=1;
     while(done<max_instructions&&!bios_system_error&&!debug_break_pending){
-        const unsigned span=bus.devices_quiet()?bus.quiet_span(span_limit):0;
+        const bool quiet=bus.devices_quiet();
+        const unsigned span=quiet?bus.quiet_span(span_limit):0;
         if(span<min_span){
-            for(unsigned i=0;i<exact_run&&done<max_instructions;i++){
+            const unsigned steps=quiet?backoff:exact_run;
+            if(quiet&&backoff<exact_run)backoff*=2;
+            for(unsigned i=0;i<steps&&done<max_instructions;i++){
                 step_impl<false,false>();done++;run_stats.exact++;
                 if(bios_system_error||debug_break_pending)return done;
             }
@@ -969,7 +1028,7 @@ uint64_t Cpu::run(uint64_t max_instructions){
         }
         // quiet_left: ticks that stay quiet from now, not counting deferred_ticks. A side-effect-free MMIO load pays the owed
         // ticks (quiet_left shrinks) and the phase goes on; only other synchronising accesses end it.
-        quiet_left=span;
+        quiet_left=span;backoff=1;
         defer_exit=false;run_stats.phases++;
         uint64_t phase=0;
         while(done<max_instructions&&deferred_ticks+max_cost<=quiet_left){

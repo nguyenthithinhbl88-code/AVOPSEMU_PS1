@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include <array>
 #include "gpu.hpp"
 #include "gte.hpp"
@@ -84,6 +85,7 @@ struct CpuDebugOptions {
     bool diagnostic_logging=false;
 };
 enum class CpuDebugBreakReason : uint8_t {None,ProgramCounter,ReservedInstruction,CpuException};
+class Jit;
 struct Cpu {
     static constexpr unsigned minimum_profile_sample_interval=64;
     static constexpr unsigned maximum_profile_sample_interval=65536;
@@ -136,6 +138,8 @@ struct Cpu {
     uint32_t pending_value=0;
     // Batched run path (Cpu::run). Device ticks of plain RAM/scratchpad instructions are accumulated while every
     // device is quiet (Bus::quiet_span) and applied in bulk before anything can observe them.
+    bool jit_enabled=false;          // x86-64 ALU/LW/SW block JIT, used inside run_fast
+    std::shared_ptr<Jit> jit;
     bool fast_run_enabled=true;      // false: run() is just a loop over step()
     bool defer_exit=false;           // set by a step that had to synchronise devices (MMIO access)
     unsigned deferred_ticks=0;       // device ticks owed by already executed instructions; 0 outside run()
